@@ -47,6 +47,105 @@ stem = "myrepo"                        # repos.<stem>.llpm.* namespace
 ca   = "/path/to/rootCA.pem"           # optional — see TLS trust below
 ```
 
+## Outside trackers (`[tracker]`)
+
+A repo whose tasks live in someone else's tracker (a Kaneo board, GitHub issues)
+can still have an llpm board. Add a `[tracker]` table and the board becomes a
+mirror of the tracker, with llpm's own notes on top. People who use the tracker
+directly never need llpm, and never see it.
+
+Each field has one owner, so there is nothing to merge:
+
+| Owner | Fields | How a change travels |
+|---|---|---|
+| The tracker | which tasks exist, id, title, status, blockers, parent | `llpm pull` copies it into the mirror. A change made through llpm goes to the tracker first and reaches the ticket only if the tracker accepted it. |
+| llpm | body, work log, notes below the ticket, `model_tier`, `effort`, tags | Stays in llpm. A pull never touches it. |
+
+```toml
+[tracker]
+kind = "kaneo"
+url = "https://board.example.com"
+project = "DS"                    # the project's key: the "DS" of DS-12
+api_key_env = "KANEO_API_KEY"     # the NAME of the variable holding the key
+alias_pattern = '^(T\d+)\b'       # optional: a card titled "T130 ..." answers to T130
+
+[tracker.status]                  # tracker status -> llpm status
+"Ideas"       = "draft"
+"To Do"       = "open"
+"In Progress" = "in-progress"
+"In Review"   = "review"
+"To test"     = "review:human-verify"   # review, with its awaiting value
+"Done"        = "complete"
+
+[tracker.status_out]              # llpm status -> tracker status, where the table
+closed  = "Done"                  # above has no row for it
+planned = "To Do"
+```
+
+The config file is in source control, so it names the variable that holds the
+key and never the key.
+
+```bash
+llpm pull --dry-run                  # what a pull would change
+llpm pull                            # mirror the tracker; the first pull is the backfill
+llpm status DS-12 review --note "42 passed"   # moves the card, leaves the note as a comment
+llpm status T130 in-progress         # an alias works anywhere an id does
+llpm blocker add DS-12 --blocked-by DS-10     # the tracker holds the relation
+llpm comment DS-12 "second look: merge"
+llpm create task "T140 wind"         # the tracker makes the card and gives the id
+```
+
+What to expect:
+
+- **The tracker's id is the llpm id** (`DS-12`). Nothing maps one to the other.
+- **A refused write changes nothing.** If the tracker says no or cannot be
+  reached, the command fails with the tracker's own words and the ticket is
+  left as it was. Over the HTTP API that is a 502.
+- **Status follows the tracker only when the tracker moved.** Several llpm
+  statuses can share one column (`planned` and `open` both "To Do"). A pull
+  leaves the llpm status alone until the card changes column.
+- **Nothing is deleted.** A task that is gone from the tracker is reported by
+  `llpm pull` and its ticket stays.
+- **A column the table does not know is a warning**, and that ticket's llpm
+  status is left alone until you add the row.
+- **A process without the `[tracker]` table cannot change what the tracker
+  owns.** A mirrored ticket carries `tracker:` in its frontmatter, so `llpm
+  serve --vault` or another tool reading the same board refuses a status or
+  blocker change on it instead of letting the two drift apart.
+
+Three kinds:
+
+- `kaneo`: Kaneo's REST API. Statuses are column slugs (`in-progress`); the
+  table may name a column by its name or its slug.
+- `command`: one command per verb, for a tracker with a CLI. No code needed:
+
+  ```toml
+  [tracker]
+  kind = "command"
+  id_prefix = "GH-"               # the tracker's ids are bare numbers: 12 <-> GH-12
+
+  [tracker.commands]              # argv lists; run without a shell
+  snapshot   = ["mytracker", "list", "--json"]
+  create     = ["mytracker", "new", "--title", "{title}", "--body", "{description}", "--status", "{status}"]
+  set_status = ["mytracker", "move", "{id}", "{status}"]
+  relate     = ["mytracker", "link", "{id}", "{kind}", "{other}"]
+  unrelate   = ["mytracker", "unlink", "{id}", "{kind}", "{other}"]
+  comment    = ["mytracker", "comment", "{id}", "{text}"]
+
+  [tracker.fields]                # the snapshot's JSON key for each field
+  id = "number"
+  status = "state"
+  created_id = 'Created task (\d+)'   # where `create` prints the new id
+  ```
+
+  `snapshot` prints a JSON array of tasks with `id`, `title`, `status`, and
+  optionally `description`, `url`, `blockers`, `parent`, `priority`, `created`,
+  `updated`. `{kind}` is `blocker` or `parent`, read from `{id}`'s side. A verb
+  with no command is refused when something needs it.
+- `package.module:Class`: any subclass of `llpm.tracker.Tracker`. It
+  implements five methods: `snapshot`, `create`, `set_status`, `relate`,
+  `comment`.
+
 ## MCP server
 
 `llpm mcp` serves the board to an MCP client over stdio, so an agent session
