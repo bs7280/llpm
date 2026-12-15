@@ -109,6 +109,8 @@ def _mapped():
         raise HTTPException(status_code=422, detail=str(e)) from e
     except service.Conflict as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
+    except service.TrackerRefused as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
 
 
 def _split_fields(fields: str | None) -> list[str] | None:

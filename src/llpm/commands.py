@@ -23,6 +23,7 @@ from pathlib import Path
 import yaml
 
 from . import parser, service
+from . import tracker as tracker_mod
 from .service import (
     _as_hours,
     _coerce_number,
@@ -93,13 +94,15 @@ def _find_repo_config() -> dict | None:
                 raise SystemExit(1)
 
             intake = data.get("intake", {})
+            tracker = data.get("tracker") or None  # FEAT-017: see tracker.py
             store_section = data.get("store", {})
             kind = store_section.get("kind", "dir")
 
             if kind == "dir":
                 root_str = store_section.get("root", "./llpm")
                 docs_root = (current / root_str).resolve()
-                return {"kind": "dir", "docs_root": docs_root, "intake": intake}
+                return {"kind": "dir", "docs_root": docs_root, "intake": intake,
+                        "tracker": tracker}
 
             if kind == "mdtree":
                 base_url = store_section.get("url")
@@ -122,6 +125,7 @@ def _find_repo_config() -> dict | None:
                     "repo_stem": repo_stem,
                     "ca": ca,
                     "intake": intake,
+                    "tracker": tracker,
                 }
 
             print(
@@ -172,7 +176,11 @@ def _resolve_store_config(args) -> dict:
     if override_root is not None:
         repo_config = _find_repo_config()
         intake = repo_config["intake"] if repo_config is not None else {}
-        return {"kind": "dir", "docs_root": override_root, "intake": intake}
+        # Like [intake], the board's [tracker] follows the board, not the store
+        # location: a mirror kept somewhere else is still that tracker's mirror.
+        tracker = repo_config.get("tracker") if repo_config is not None else None
+        return {"kind": "dir", "docs_root": override_root, "intake": intake,
+                "tracker": tracker}
 
     repo_config = _find_repo_config()
     if repo_config is not None:
@@ -237,16 +245,31 @@ def _make_store(docs_root: Path, kind: str = "dir", **kwargs) -> TicketStore:
 
 
 def _make_store_from_config(cfg: dict) -> TicketStore:
-    """Construct a TicketStore from a resolved store-config dict."""
+    """Construct a TicketStore from a resolved store-config dict.
+
+    A board with a ``[tracker]`` table gets its tracker attached here
+    (``store.tracker``, FEAT-017), so every caller built from the checkout's
+    config -- the CLI, ``llpm mcp``, single-board ``llpm serve`` -- writes
+    through it. Building one touches no network and reads no secret; a table
+    that is wrong fails here, loudly, rather than running without a tracker.
+    """
     if cfg["kind"] == "dir":
-        return LocalDirStore(cfg["docs_root"])
-    if cfg["kind"] == "mdtree":
-        return MdTreeStore(
+        store = LocalDirStore(cfg["docs_root"])
+    elif cfg["kind"] == "mdtree":
+        store = MdTreeStore(
             base_url=cfg["base_url"],
             repo_stem=cfg["repo_stem"],
             ca=cfg.get("ca"),
         )
-    raise SystemExit(f"Unknown store kind: {cfg['kind']!r}")
+    else:
+        raise SystemExit(f"Unknown store kind: {cfg['kind']!r}")
+    if cfg.get("tracker"):
+        try:
+            store.tracker = tracker_mod.build(cfg["tracker"])
+        except tracker_mod.TrackerError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            raise SystemExit(1) from e
+    return store
 
 
 def _resolve_store_and_root(args) -> tuple[TicketStore, Path]:
@@ -697,11 +720,52 @@ def cmd_status(args) -> None:
             awaiting=getattr(args, "awaiting", None),
             commits=harvested + explicit,
             today=_today(),
+            note=getattr(args, "note", None),
         )
 
     print(f"{result['id']}: {result['previous_status']} -> {result['status']}")
     if result["commits_captured"]:
         print(f"Captured {result['commits_captured']} commit(s) -> commits[]")
+
+
+def cmd_pull(args) -> None:
+    """Bring the mirror up to date with the board's outside tracker (FEAT-017).
+    One line per ticket that changed; the rules live in ``service.pull``."""
+    store, docs_root = _resolve_store_and_root(args)
+    dry = getattr(args, "dry_run", False)
+
+    with _cli_errors():
+        result = service.pull(store, today=_today(), dry_run=dry)
+
+    if getattr(args, "json", False):
+        _json_out(result)
+        return
+
+    would = "would be " if dry else ""
+    for ticket_id in result["created"]:
+        print(f"{ticket_id}: {would}created")
+    for item in result["updated"]:
+        print(f"{item['id']}: {would}updated ({', '.join(item['changes'])})")
+    for ticket_id in result["missing"]:
+        print(f"{ticket_id}: no longer in the tracker (left as it is)")
+    for warning in result["warnings"]:
+        print(f"Warning: {warning}", file=sys.stderr)
+    print(
+        f"{result['tracker']}: {result['tasks']} tasks -- {len(result['created'])} {would}created, "
+        f"{len(result['updated'])} {would}updated, {result['unchanged']} unchanged"
+        + (f", {len(result['missing'])} missing" if result["missing"] else "")
+    )
+
+
+def cmd_comment(args) -> None:
+    """Leave a comment on a mirrored ticket's card in its tracker (FEAT-017)."""
+    store, docs_root = _resolve_store_and_root(args)
+    text = getattr(args, "text", None) or _read_body(args)
+
+    with _cli_errors():
+        result = service.comment(store, args.ticket_id, text or "")
+
+    print(f"{result['id']}: comment left on its {result['tracker']} card")
 
 
 def cmd_set(args) -> None:

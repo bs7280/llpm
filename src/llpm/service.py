@@ -22,6 +22,7 @@ from pathlib import Path
 import yaml
 
 from . import parser
+from . import tracker as tracker_mod
 from .store import TicketStore
 
 
@@ -56,6 +57,68 @@ class Conflict(ServiceError):
     vault's PUT) arrives, it becomes a store-level change and callers need no
     edit. See TASK-017's handoff.
     """
+
+
+class TrackerRefused(ServiceError):
+    """The board's outside tracker refused a change, or could not be reached.
+    -> 502. Raised BEFORE anything is written: a tracker-owned change reaches
+    the mirror only once the tracker has accepted it (FEAT-017)."""
+
+
+# -- Outside trackers (FEAT-017) ---------------------------------------------
+#
+# A board may mirror someone else's tracker (see ``tracker.py``). The tracker
+# rides on the store (``store.tracker``), put there by whoever built the store
+# from a ``.llpm/config.toml`` that has a ``[tracker]`` table. A process built
+# without that config -- ``llpm serve --vault``, marginalia's mount -- has no
+# tracker, and the ticket's own ``tracker:`` key is what stops it from changing
+# a tracker-owned field behind the tracker's back.
+
+def tracker_of(store: TicketStore):
+    """The board's tracker, or None for a plain llpm board."""
+    return getattr(store, "tracker", None)
+
+
+def _owning_tracker(store: TicketStore, fm: dict, what: str):
+    """The tracker that owns ``what`` on this ticket: None for a ticket that
+    isn't mirrored, the board's tracker for one that is, and ``Invalid`` when
+    the ticket is mirrored but this process can't reach its tracker."""
+    kind = fm.get("tracker")
+    if not kind:
+        return None
+    tracker = tracker_of(store)
+    if tracker is None or tracker.kind != kind:
+        raise Invalid(
+            f"Ticket {fm['id']} is mirrored from the '{kind}' tracker, which owns {what}, "
+            f"and this llpm has no [tracker] of that kind configured. Change it in the "
+            f"tracker (then 'llpm pull'), or run llpm from the repo's checkout."
+        )
+    return tracker
+
+
+def _tracker_call(fn, *args, **kwargs):
+    """Run one tracker verb; a refusal becomes ``TrackerRefused``."""
+    try:
+        return fn(*args, **kwargs)
+    except tracker_mod.TrackerError as e:
+        raise TrackerRefused(f"{e} -- nothing was changed.") from e
+
+
+def resolve_id(store: TicketStore, ticket_id: str) -> str:
+    """A ticket id as the store spells it. An id the store doesn't have is
+    looked up among the ``aliases`` mirrored tickets carry (a card whose title
+    starts "T130" answers to T130). Unknown ids come back unchanged, so the
+    caller's own not-found wording still applies."""
+    if store.read(ticket_id) is not None:
+        return ticket_id
+    wanted = ticket_id.strip().upper()
+    hits = sorted({
+        str(fm["id"]) for _ref, fm in parser.load_all_tickets(store, include_archive=True)
+        if wanted in {str(a).upper() for a in (fm.get("aliases") or [])}
+    })
+    if len(hits) > 1:
+        raise Invalid(f"'{ticket_id}' is an alias of more than one ticket: {', '.join(hits)}.")
+    return hits[0] if hits else ticket_id
 
 
 # -- Ticket serialization ----------------------------------------------------
@@ -193,6 +256,15 @@ def ticket_dict(
         "created_by": fm.get("created_by"),
         "commits": fm.get("commits") or [],
         "managed_by": fm.get("managed_by"),
+        # None on a plain ticket; on one mirrored from an outside tracker
+        # (FEAT-017), where it lives there and what it answers to.
+        "tracker": {
+            "kind": fm["tracker"],
+            "id": fm.get("tracker_id"),
+            "status": fm.get("tracker_status"),
+            "url": fm.get("tracker_url"),
+            "aliases": fm.get("aliases") or [],
+        } if fm.get("tracker") else None,
         "created": fm.get("created"),
         "updated": fm.get("updated"),
         "completed": fm.get("completed"),
@@ -215,8 +287,8 @@ TICKET_FIELDS = frozenset({
     "awaiting", "priority", "effort", "model_tier", "parent", "children",
     "blockers", "serves", "waits_on", "after", "tags", "requires_human",
     "milestone", "batch", "resource", "hours", "origin", "created_by",
-    "commits", "managed_by", "created", "updated", "completed", "archived",
-    "path",
+    "commits", "managed_by", "tracker", "created", "updated", "completed",
+    "archived", "path",
 })
 
 
@@ -350,6 +422,10 @@ def read_ticket(store: TicketStore, ticket_id: str) -> tuple[Path, dict, str]:
     """
     _begin_read_scope(store)
     found = store.read(ticket_id)
+    if found is None:
+        alias = resolve_id(store, ticket_id)
+        if alias != ticket_id:
+            found = store.read(alias)
     if found is None:
         raise NotFound(f"Ticket '{ticket_id}' not found.")
     return found
@@ -586,8 +662,14 @@ def set_status(
     commits: list[str] | None = None,
     today: str | None = None,
     include_ticket: bool = False,
+    note: str | None = None,
 ) -> dict:
     """Change a ticket's status -- ``llpm status`` and ``POST …/status``.
+
+    On a ticket mirrored from an outside tracker the tracker is told first
+    (FEAT-017): its refusal raises ``TrackerRefused`` and the ticket is left as
+    it was. ``note`` is a line to leave with the move -- a comment on the
+    tracker's card -- and is only meaningful there.
 
     One read, one write. ``commits`` are SHAs to record, already gathered by
     the caller: the CLI harvests them from its CWD git repo (``commands.
@@ -631,6 +713,14 @@ def set_status(
     ref, fm, body = read_ticket(store, ticket_id)
     previous_status = fm["status"]
     stamp = today or _today()
+
+    tracker = _owning_tracker(store, fm, "its status")
+    if tracker is None and note is not None:
+        raise Invalid("--note is only valid on a ticket mirrored from an outside tracker.")
+    if tracker is not None:
+        raw = _tracker_call(tracker.to_tracker_status, status, awaiting)
+        _tracker_call(tracker.set_status, fm["tracker_id"], raw, note)
+        fm["tracker_status"] = raw
 
     fm["status"] = status
     fm["updated"] = stamp
@@ -736,6 +826,17 @@ def inject_provenance(content: str, origin: str, created_by: str | None) -> str:
     parts = content.split("---", 2)
     fm_block = parts[1].rstrip("\n") + "\n" + "\n".join(lines) + "\n"
     return "---" + fm_block + "---" + parts[2]
+
+
+def _inject_frontmatter(content: str, extra: dict) -> str:
+    """Append keys to a rendered ticket's frontmatter, textually (see
+    ``inject_provenance`` for why not a parse/dump round trip)."""
+    parts = content.split("---", 2)
+    if len(parts) < 3 or not extra:
+        return content
+    lines = yaml.safe_dump(extra, sort_keys=False, default_flow_style=False,
+                           allow_unicode=True).rstrip("\n")
+    return "---" + parts[1].rstrip("\n") + "\n" + lines + "\n---" + parts[2]
 
 
 def _render_template(
@@ -895,6 +996,45 @@ def create_ticket(
 
     stamp = today or _today()
 
+    tracker = tracker_of(store)
+    if tracker is not None:
+        # The tracker assigns the id (FEAT-017): the card is created there
+        # first, and the mirror ticket takes the id it answers with.
+        if parent:
+            parent = resolve_id(store, parent)
+            parent_tid = _tracker_id_of(store, parent, {"id": title, "tracker": tracker.kind})
+        raw = _tracker_call(tracker.to_tracker_status, status)
+        ticket_id = _tracker_call(tracker.create, {
+            "title": title, "description": body or "", "status": raw,
+            "priority": priority or "medium",
+        })
+        if parent:
+            _tracker_call(tracker.relate, ticket_id, "parent", parent_tid)
+        content = _render_template(
+            template_text, ticket_id=ticket_id, title=title, today=stamp, status=status,
+            priority=priority or "medium", effort=effort, parent=parent, serves=serve_list,
+            tags=tag_list, requires_human=requires_human, body=body, origin=origin,
+            created_by=created_by,
+        )
+        content = _inject_frontmatter(content, {
+            "tracker": tracker.kind, "tracker_id": ticket_id, "tracker_status": raw,
+            "aliases": tracker.aliases_for(title),
+        })
+        filename = f"{ticket_id}_{_slugify(title)}.md"
+        try:
+            ref = store.create_exclusive(filename, content)
+        except FileExistsError as e:
+            raise Conflict(
+                f"The tracker created {ticket_id}, and the mirror already has a ticket "
+                f"with that id. Run 'llpm pull'."
+            ) from e
+        result = {"id": ticket_id, "type": ticket_type, "title": title,
+                  "status": status, "path": str(ref)}
+        if include_ticket:
+            fm, text = parser.parse_text(content, source=filename)
+            result["ticket"] = ticket_dict(store, ref, fm, body=text, children_by_parent={})
+        return result
+
     for _ in range(_MAX_CREATE_RETRIES):
         ticket_id = parser.next_id(store, ticket_type)
         filename = f"{ticket_id}_{_slugify(title)}.md"
@@ -947,6 +1087,7 @@ def create_ticket(
 FORBIDDEN_FIELDS = frozenset({
     "id", "type", "created", "updated", "completed",
     "origin", "created_by", "commits", "managed_by",
+    *tracker_mod.TRACKER_FIELDS,
 })
 
 # Settable, but only through the command that owns the rule. The hints name
@@ -1067,6 +1208,15 @@ def set_fields(
 
     ref, fm, body = read_ticket(store, ticket_id)
 
+    # A mirrored ticket's title and parent are the tracker's (FEAT-017).
+    if fm.get("tracker"):
+        for field in fields:
+            if field in tracker_mod.TRACKER_OWNED:
+                raise Invalid(
+                    f"Cannot set '{field}' on {fm['id']}: the '{fm['tracker']}' tracker owns "
+                    f"it. Change it there, then run 'llpm pull'."
+                )
+
     changes = [
         {"field": field, "value": _coerce_field(store, field, value),
          "previous": fm.get(field)}
@@ -1118,6 +1268,19 @@ def _write_edge(store: TicketStore, ref: Path, fm: dict, body: str, today: str |
     write_ticket(store, ref, fm, body)
 
 
+def _tracker_id_of(store: TicketStore, other_id: str, fm: dict) -> str:
+    """The tracker's id for the other end of a relation on a mirrored ticket.
+    Both ends have to be in the tracker for it to hold the relation."""
+    found = store.read(other_id)
+    other = found[1] if found else {}
+    if other.get("tracker") != fm.get("tracker") or not other.get("tracker_id"):
+        raise Invalid(
+            f"{fm['id']} is mirrored from the '{fm.get('tracker')}' tracker and "
+            f"'{other_id}' is not, so the tracker cannot hold a relation between them."
+        )
+    return other["tracker_id"]
+
+
 def blocker_add(
     store: TicketStore,
     ticket_id: str,
@@ -1130,6 +1293,7 @@ def blocker_add(
     ``blockers`` never holds free text, because ``blocked`` is derived from
     resolving each one."""
     ref, fm, body = read_ticket(store, ticket_id)
+    blocker_id = resolve_id(store, blocker_id)
     upper = blocker_id.upper()
 
     if upper == fm["id"].upper():
@@ -1140,6 +1304,10 @@ def blocker_add(
     blockers = fm.get("blockers") or []
     changed = not any(b.upper() == upper for b in blockers)
     if changed:
+        tracker = _owning_tracker(store, fm, "its blockers")
+        if tracker is not None:
+            _tracker_call(tracker.relate, fm["tracker_id"],
+                          "blocker", _tracker_id_of(store, blocker_id, fm))
         fm["blockers"] = blockers + [upper]
         _write_edge(store, ref, fm, body, today)
 
@@ -1155,12 +1323,17 @@ def blocker_rm(
     include_ticket: bool = False,
 ) -> dict:
     ref, fm, body = read_ticket(store, ticket_id)
+    blocker_id = resolve_id(store, blocker_id)
     upper = blocker_id.upper()
 
     blockers = fm.get("blockers") or []
     if not any(b.upper() == upper for b in blockers):
         raise NotFound(f"'{blocker_id}' is not a blocker on {fm['id']}.")
 
+    tracker = _owning_tracker(store, fm, "its blockers")
+    if tracker is not None:
+        _tracker_call(tracker.relate, fm["tracker_id"],
+                      "blocker", _tracker_id_of(store, blocker_id, fm), remove=True)
     fm["blockers"] = [b for b in blockers if b.upper() != upper]
     _write_edge(store, ref, fm, body, today)
     return _edge_result(store, ref, fm, body, upper, True, include_ticket)
@@ -1353,3 +1526,185 @@ def serves_rm(
     fm["serves"] = [s for s in serves if s != target]
     _write_edge(store, ref, fm, body, today)
     return _edge_result(store, ref, fm, body, target, True, include_ticket)
+
+
+# -- Outside trackers: comment and pull (FEAT-017) ---------------------------
+
+def comment(store: TicketStore, ticket_id: str, text: str) -> dict:
+    """Leave a comment on a mirrored ticket's card in its tracker -- ``llpm
+    comment``. llpm keeps no copy: the tracker's card is where its people read."""
+    text = (text or "").strip()
+    if not text:
+        raise Invalid("Comment text is required.")
+    _ref, fm, _body = read_ticket(store, ticket_id)
+    tracker = _owning_tracker(store, fm, "its comments")
+    if tracker is None:
+        raise Invalid(
+            f"Ticket {fm['id']} is not mirrored from an outside tracker, so there is no "
+            f"card to comment on. Write in its body, or in a note below it."
+        )
+    _tracker_call(tracker.comment, fm["tracker_id"], text)
+    return {"id": fm["id"], "tracker": tracker.kind}
+
+
+# What a pull compares and overwrites: the fields the tracker owns, plus the
+# keys that say where the ticket lives in it. Status is handled apart (below).
+_MIRROR_FIELDS = ("title", "tracker", "tracker_id", "tracker_url", "aliases",
+                  "blockers", "parent")
+
+
+def _mirror_norm(field: str, value):
+    """Two spellings of "nothing" (absent, null, empty list) compare equal, and
+    id lists compare as sets, so a pull only reports real differences."""
+    if field in ("aliases", "blockers"):
+        return sorted({str(v).upper() for v in (value or [])})
+    if field == "parent":
+        return str(value).upper() if value else None
+    return value if value not in ("", [], None) else None
+
+
+def pull(store: TicketStore, *, today: str | None = None, dry_run: bool = False) -> dict:
+    """Bring the mirror up to date with the board's tracker -- ``llpm pull``.
+
+    One snapshot from the tracker, one board load from the store, then a write
+    per ticket that actually differs. For each task: a ticket that isn't in the
+    mirror yet is created (the first pull is the backfill); on one that is, the
+    tracker-owned fields are overwritten and everything else is left alone.
+
+    Status follows the tracker only when the TRACKER's status changed since
+    the last pull (``tracker_status`` remembers it). While a card sits in one
+    column, llpm-side distinctions that column can't express survive: planned
+    vs open, complete vs closed, an ``awaiting`` the board has no column for.
+
+    Nothing is ever deleted: a mirrored ticket whose task is gone from the
+    tracker is reported under ``missing`` and left as it is. A tracker status
+    the board's table doesn't list is reported under ``warnings`` and that
+    ticket's llpm status is left alone.
+
+    Returns ``{"tracker", "tasks", "created": [ids], "updated": [{"id",
+    "changes": [fields]}], "unchanged": n, "missing": [ids], "warnings": [...]}``.
+    With ``dry_run`` the same report, and nothing written.
+    """
+    tracker = tracker_of(store)
+    if tracker is None:
+        raise Invalid(
+            "This board has no [tracker] in .llpm/config.toml, so there is nothing to pull."
+        )
+    tasks = _tracker_call(tracker.snapshot)
+    stamp = today or _today()
+
+    _begin_read_scope(store)
+    existing = {
+        str(fm["id"]).upper(): (ref, fm)
+        for ref, fm in parser.load_all_tickets(store, include_archive=True)
+        if fm.get("id")
+    }
+
+    created: list[str] = []
+    updated: list[dict] = []
+    warnings: list[str] = []
+    unchanged = 0
+    seen: set[str] = set()
+
+    for task in tasks:
+        tid = str(task["id"])
+        key = tid.upper()
+        seen.add(key)
+        raw = task.get("status")
+        mapped = tracker.to_llpm_status(raw)
+        if mapped is None:
+            warnings.append(
+                f"{tid}: tracker status {raw!r} is not in [tracker.status]; "
+                f"its llpm status was left alone"
+            )
+        want = {
+            "title": task.get("title") or tid,
+            "tracker": tracker.kind,
+            "tracker_id": tid,
+            "tracker_url": task.get("url"),
+            "aliases": tracker.aliases_for(task.get("title")),
+            "blockers": sorted({str(b).upper() for b in (task.get("blockers") or [])}),
+            "parent": task.get("parent"),
+        }
+
+        if key not in existing:
+            created.append(tid)
+            if not dry_run:
+                _create_mirrored(store, tracker, task, want, mapped, stamp)
+            continue
+
+        ref, fm = existing[key]
+        changes = [f for f in _MIRROR_FIELDS
+                   if _mirror_norm(f, fm.get(f)) != _mirror_norm(f, want[f])]
+        status_moved = fm.get("tracker_status") != raw
+        if status_moved:
+            changes.append("status")
+        if not changes:
+            unchanged += 1
+            continue
+        updated.append({"id": str(fm["id"]), "changes": changes})
+        if dry_run:
+            continue
+
+        full, body = store.read_ref(ref)
+        for field in _MIRROR_FIELDS:
+            if field in changes:
+                full[field] = want[field]
+        if status_moved:
+            full["tracker_status"] = raw
+            if mapped is not None:
+                full["status"], awaiting = mapped
+                full.pop("awaiting", None)
+                if awaiting:
+                    full["awaiting"] = awaiting
+                if full["status"] == "complete" and not full.get("completed"):
+                    full["completed"] = task.get("updated") or stamp
+        full["updated"] = stamp
+        write_ticket(store, ref, full, body)
+
+    missing = sorted(
+        str(fm["id"]) for key, (ref, fm) in existing.items()
+        if fm.get("tracker") == tracker.kind and key not in seen
+    )
+    return {
+        "tracker": tracker.kind, "tasks": len(tasks), "created": created,
+        "updated": updated, "unchanged": unchanged, "missing": missing,
+        "warnings": warnings,
+    }
+
+
+def _create_mirrored(store: TicketStore, tracker, task: dict, want: dict,
+                     mapped: tuple[str, str | None] | None, stamp: str) -> None:
+    """Write the mirror ticket for a task seen for the first time. The
+    tracker's description seeds the body once; after that the body is llpm's."""
+    status, awaiting = mapped if mapped is not None else ("draft", None)
+    priority = task.get("priority")
+    fm = {
+        "id": want["tracker_id"],
+        "type": tracker.default_type,
+        "title": want["title"],
+        "status": status,
+        "priority": priority if priority in parser.VALID_PRIORITIES else "medium",
+        "effort": None,
+        "parent": want["parent"],
+        "blockers": want["blockers"],
+        "created": task.get("created") or stamp,
+        "updated": task.get("updated") or stamp,
+        "completed": (task.get("updated") or stamp) if status == "complete" else None,
+        "tags": [],
+        "managed_by": "llpm",
+        "tracker": want["tracker"],
+        "tracker_id": want["tracker_id"],
+        "tracker_status": task.get("status"),
+        "tracker_url": want["tracker_url"],
+        "aliases": want["aliases"],
+    }
+    if awaiting:
+        fm["awaiting"] = awaiting
+    description = (task.get("description") or "").strip()
+    body = (description + "\n\n" if description else "") + "## Worklog\n"
+    filename = f"{want['tracker_id']}_{_slugify(want['title'])}.md"
+    try:
+        store.create_exclusive(filename, parser.serialize_document(fm, body))
+    except FileExistsError:
+        pass  # another pull got there first; the next one reconciles it

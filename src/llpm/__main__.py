@@ -207,6 +207,49 @@ def _build_parser():
             "re-passed on each 'status ... review' call that should carry it."
         ),
     )
+    p_status.add_argument(
+        "--note", metavar="TEXT",
+        help=(
+            "A line to leave with the move, as a comment on the ticket's card "
+            "in the board's outside tracker. Only valid on a ticket mirrored "
+            "from one ([tracker] in .llpm/config.toml)."
+        ),
+    )
+
+    # -- pull --
+    p_pull = subparsers.add_parser(
+        "pull",
+        description=(
+            "Bring this board up to date with its outside tracker -- the [tracker] "
+            "table in .llpm/config.toml (a Kaneo board, or any tracker with a CLI). "
+            "Tasks the board doesn't have yet are created as tickets, so the first "
+            "pull is the backfill. On tickets it has, the fields the tracker owns "
+            "(title, status, blockers, parent) are overwritten; the body, work log "
+            "and notes below a ticket are llpm's and are left alone. Status follows "
+            "the tracker only when the tracker's status changed since the last pull. "
+            "Nothing is deleted: a task gone from the tracker is reported. Changes "
+            "made through llpm ('status', 'blocker', 'create', 'comment') go to the "
+            "tracker first and reach the board only if the tracker accepts them."
+        ),
+        help="Mirror the board's outside tracker into its tickets",
+    )
+    p_pull.add_argument("--dry-run", action="store_true", dest="dry_run",
+                        help="Report what would change; write nothing")
+    p_pull.add_argument("--json", action="store_true", help="Output the report as JSON")
+
+    # -- comment --
+    p_comment = subparsers.add_parser(
+        "comment",
+        description=(
+            "Leave a comment on a ticket's card in the board's outside tracker. "
+            "Only for tickets mirrored from one; llpm keeps no copy. Text comes "
+            "from the argument, --body-file, or stdin."
+        ),
+        help="Comment on a ticket's card in the outside tracker",
+    )
+    p_comment.add_argument("ticket_id", help="Ticket ID (or an alias, e.g. T130)")
+    p_comment.add_argument("text", nargs="?", help="The comment")
+    p_comment.add_argument("--body-file", dest="body_file", help="Path to a file holding the comment")
 
     # -- set --
     p_set = subparsers.add_parser(
@@ -576,6 +619,8 @@ def _run(args, parser, subparsers) -> None:
         "show": commands.cmd_show,
         "create": commands.cmd_create,
         "status": commands.cmd_status,
+        "pull": commands.cmd_pull,
+        "comment": commands.cmd_comment,
         "set": commands.cmd_set,
         "archive": commands.cmd_archive,
         "delete": commands.cmd_delete,

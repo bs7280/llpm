@@ -286,10 +286,16 @@ class LocalDirStore:
         return results
 
     def _find(self, ticket_id: str) -> Path | None:
-        """Case-insensitive ID prefix match on filename, active + archive."""
+        """Case-insensitive ID prefix match on filename, active + archive.
+
+        The prefix must end where the id's number ends: ``DS-1`` is not
+        ``DS-12``. llpm's own ids are zero-padded so the two never collided,
+        but ids mirrored from an outside tracker (FEAT-017) are not.
+        """
         upper_id = ticket_id.upper()
         for ref in self.list_tickets(include_archive=True):
-            if ref.name.upper().startswith(upper_id):
+            name = ref.name.upper()
+            if name.startswith(upper_id) and not name[len(upper_id):len(upper_id) + 1].isdigit():
                 return ref
         return None
 
