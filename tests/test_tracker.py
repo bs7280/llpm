@@ -488,7 +488,18 @@ class TestCli:
         main(["comment", "T129", "second look: MERGE"])
         assert "DS-1: comment left on its command card" in capsys.readouterr().out
         main(["show", "T129"])
-        assert "T129 rules and screens" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "T129 rules and screens" in out
+        assert "Tracker:   command DS-1 (In Progress)" in out
+        assert "Aliases:   T129" in out
+
+    def test_a_blocker_named_by_alias_reads_back_as_its_ticket(self, project, capsys):
+        main(["pull"])
+        main(["blocker", "rm", "T130", "--blocked-by", "t129"])
+        assert "DS-2: removed blocker 'DS-1'" in capsys.readouterr().out
+        main(["blocker", "add", "T130", "--blocked-by", "T129"])
+        assert "DS-2: now blocked by 'DS-1'" in capsys.readouterr().out
+        assert project.tracked(2)["blockers"] == [1]
 
     def test_a_refusal_is_one_error_line(self, project, capsys, monkeypatch):
         main(["pull"])

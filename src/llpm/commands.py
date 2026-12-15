@@ -653,6 +653,15 @@ def cmd_show(args) -> None:
     if commits:
         print(f"Commits:   {', '.join(c[:10] for c in commits)}")
 
+    # Mirrored from an outside tracker (FEAT-017)
+    if fm.get("tracker"):
+        raw = f" ({fm['tracker_status']})" if fm.get("tracker_status") else ""
+        print(f"Tracker:   {fm['tracker']} {fm.get('tracker_id') or fm.get('id')}{raw}")
+        if fm.get("aliases"):
+            print(f"Aliases:   {', '.join(fm['aliases'])}")
+        if fm.get("tracker_url"):
+            print(f"URL:       {fm['tracker_url']}")
+
     tags = fm.get("tags") or []
     print(f"Tags:      {', '.join(tags) if tags else '-'}")
     location = path.resolve() if isinstance(path, Path) else path
@@ -991,6 +1000,8 @@ def cmd_blocker_add(args) -> None:
     with _cli_errors():
         result = service.blocker_add(store, args.ticket_id, blocker_id, today=_today())
 
+    # The id as the board spells it: an alias (T130) reads back as its ticket.
+    blocker_id = result.get("target") or blocker_id
     if not result["changed"]:
         print(f"{result['id']}: already blocked by '{blocker_id}'.")
         return
@@ -1004,7 +1015,7 @@ def cmd_blocker_rm(args) -> None:
     with _cli_errors():
         result = service.blocker_rm(store, args.ticket_id, blocker_id, today=_today())
 
-    print(f"{result['id']}: removed blocker '{blocker_id}'")
+    print(f"{result['id']}: removed blocker '{result.get('target') or blocker_id}'")
 
 
 def cmd_blocker_list(args) -> None:

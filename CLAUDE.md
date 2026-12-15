@@ -7,7 +7,7 @@ LLM Project Manager -- a CLI tool for stateless, markdown-based project manageme
 ```bash
 uv sync                    # install deps
 uv run llpm --help         # see all commands
-uv run pytest -x -v        # run tests (1318 tests)
+uv run pytest -x -v        # run tests (1319 tests)
 uv sync --extra api        # + fastapi/uvicorn, only needed for `llpm serve`
 ```
 
