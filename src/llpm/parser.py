@@ -568,6 +568,8 @@ DISPATCH_CRITERIA_HEADING = {
 # with the line `llpm lint` prints as its legend. The dict IS the vocabulary --
 # a new code is added here and nowhere else.
 DISPATCH_PROBLEMS = {
+    # Added by the service, which knows the board: this function sees one ticket.
+    "card": "a person's card in the outside tracker, not a work ticket -- the work is the tickets below it",
     "no-ac": "no acceptance criteria (task) / verification (feature) -- still the template placeholder, or missing",
     "no-effort": "effort is unset -- the dispatcher can't size the run",
     "requires-human": "requires_human: true -- not dispatchable by design; surface it, don't claim it",

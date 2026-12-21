@@ -79,6 +79,21 @@ def tracker_of(store: TicketStore):
     return getattr(store, "tracker", None)
 
 
+def is_card(store: TicketStore, ticket: dict) -> bool:
+    """True for a person's card rather than a work ticket (FEAT-018): a ticket
+    mirrored from an outside tracker, on a board whose own tickets are llpm's
+    (``[tracker] create = "local"``, the default). Takes frontmatter or a
+    serialized ticket.
+
+    A process with no tracker attached answers True for every mirrored ticket:
+    it cannot change one's status (``_owning_tracker``), so it has no business
+    handing one out as work either."""
+    if not ticket.get("tracker"):
+        return False
+    tracker = tracker_of(store)
+    return tracker is None or not tracker.creates_cards
+
+
 def _owning_tracker(store: TicketStore, fm: dict, what: str):
     """The tracker that owns ``what`` on this ticket: None for a ticket that
     isn't mirrored, the board's tracker for one that is, and ``Invalid`` when
@@ -493,12 +508,16 @@ def lint_tickets(
         board = filter_tickets(load_board(store), status=status)
         candidates = []
         for entry in board:
+            if is_card(store, entry):
+                continue  # a person's card is never a dispatch candidate (FEAT-018)
             _ref, fm, body = read_ticket(store, entry["id"])
             candidates.append((fm, body, entry["effective_status"]))
 
     report = []
     for fm, body, effective in candidates:
-        problems = parser.dispatch_problems(fm, body)
+        # A card named on purpose gets the one reason that matters: missing
+        # criteria or a missing tier are not defects on something nobody dispatches.
+        problems = ["card"] if is_card(store, fm) else parser.dispatch_problems(fm, body)
         if problems:
             report.append({
                 "id": fm.get("id"),
@@ -597,6 +616,8 @@ def next_tickets(
             continue
         if tier is not None and entry["model_tier"] not in (None, tier):
             continue
+        if is_card(store, entry):
+            continue  # the work is the tickets below a card, never the card (FEAT-018)
         _ref, fm, body = read_ticket(store, entry["id"])
         if parser.dispatch_problems(fm, body):
             continue
@@ -984,8 +1005,11 @@ def create_ticket(
 
     template_text = resolve_template(store, ticket_type)
 
-    if parent and not store.exists(parent):
-        raise Invalid(f"Parent ticket '{parent}' not found.")
+    if parent:
+        # A card may be named by its alias (`--parent T130`).
+        parent = resolve_id(store, parent)
+        if not store.exists(parent):
+            raise Invalid(f"Parent ticket '{parent}' not found.")
 
     # A body means someone already wrote the spec, so the ticket is workable;
     # a bare template body is a placeholder, hence draft. The intake policy
@@ -996,12 +1020,15 @@ def create_ticket(
 
     stamp = today or _today()
 
+    # On a board with a tracker, `[tracker] create` says whose the new ticket
+    # is (FEAT-018). "local", the default: llpm's own, made below like on any
+    # board, and the tracker never hears of it -- a `parent` that is a card is
+    # just this ticket's edge. "tracker": a card, made there first.
     tracker = tracker_of(store)
-    if tracker is not None:
+    if tracker is not None and tracker.creates_cards:
         # The tracker assigns the id (FEAT-017): the card is created there
         # first, and the mirror ticket takes the id it answers with.
         if parent:
-            parent = resolve_id(store, parent)
             parent_tid = _tracker_id_of(store, parent, {"id": title, "tracker": tracker.kind})
         raw = _tracker_call(tracker.to_tracker_status, status)
         ticket_id = _tracker_call(tracker.create, {
@@ -1603,6 +1630,7 @@ def pull(store: TicketStore, *, today: str | None = None, dry_run: bool = False)
     created: list[str] = []
     updated: list[dict] = []
     warnings: list[str] = []
+    detached: list[str] = []
     unchanged = 0
     seen: set[str] = set()
 
@@ -1634,6 +1662,11 @@ def pull(store: TicketStore, *, today: str | None = None, dry_run: bool = False)
             continue
 
         ref, fm = existing[key]
+        if not fm.get("tracker"):
+            # A ticket with this card's id and no `tracker:` key was detached
+            # (FEAT-018): it is llpm's own now, and a pull never takes it back.
+            detached.append(str(fm["id"]))
+            continue
         changes = [f for f in _MIRROR_FIELDS
                    if _mirror_norm(f, fm.get(f)) != _mirror_norm(f, want[f])]
         status_moved = fm.get("tracker_status") != raw
@@ -1669,8 +1702,123 @@ def pull(store: TicketStore, *, today: str | None = None, dry_run: bool = False)
     return {
         "tracker": tracker.kind, "tasks": len(tasks), "created": created,
         "updated": updated, "unchanged": unchanged, "missing": missing,
-        "warnings": warnings,
+        "detached": detached, "warnings": warnings,
     }
+
+
+# -- Cards and the work below them (FEAT-018) --------------------------------
+
+# The keys that tie a mirrored ticket to its card. `aliases` stays: a detached
+# ticket still answers to the T-number its title carries.
+_DETACH_KEYS = ("tracker", "tracker_id", "tracker_status", "tracker_url")
+
+# A card in one of these has been handed back to its people, or is finished.
+_HANDED_BACK = {"review"} | parser.RESOLVED_STATUSES
+
+
+def detach(store: TicketStore, ticket_ids: list[str], *, today: str | None = None) -> dict:
+    """Make mirrored tickets llpm's own -- ``llpm detach``.
+
+    For a card an agent wrote, on a board that is going back to holding only
+    what people wrote. The ticket keeps its id, aliases, status, body, edges
+    and the notes below it, and loses the keys that tie it to the tracker: llpm
+    owns every field from here on, and ``llpm pull`` leaves it alone even while
+    the card still exists. The tracker is not told; removing the card there is
+    a person's decision.
+
+    Every id is checked before anything is written, so a wrong id in a long
+    list changes nothing. Returns ``{"detached": [ids]}``.
+    """
+    if not ticket_ids:
+        raise Invalid("Name at least one ticket to detach.")
+    found = []
+    for ticket_id in ticket_ids:
+        ref, fm, body = read_ticket(store, ticket_id)
+        if not fm.get("tracker"):
+            raise Invalid(
+                f"Ticket {fm['id']} is not mirrored from an outside tracker: it is "
+                f"already llpm's own. Nothing was changed."
+            )
+        found.append((ref, fm, body))
+
+    stamp = today or _today()
+    done = []
+    for ref, fm, body in found:
+        if fm["id"] in done:
+            continue  # named twice (an id and its alias)
+        for key in _DETACH_KEYS:
+            fm.pop(key, None)
+        fm["updated"] = stamp
+        write_ticket(store, ref, fm, body)
+        done.append(fm["id"])
+    return {"detached": done}
+
+
+def cards(store: TicketStore, *, include_done: bool = False) -> list[dict]:
+    """Each card with the work below it -- ``llpm cards``.
+
+    A card is a ticket mirrored from the board's tracker. Its work is every
+    llpm-owned ticket below it through ``parent``, at any depth: a feature
+    under a card brings its tasks along. A card below a card (the tracker's own
+    subtasks) is not work; it is listed as a card of its own.
+
+    ``state`` says what the card is owed:
+
+    - ``unplanned``: no work below it. Nobody has picked this up.
+    - ``in-flight``: some of its work is not finished.
+    - ``hand-back``: all of its work is complete or closed, and the card has
+      not moved to a review status or past it. Move it, with a line for its
+      people (``llpm status <card> review --awaiting human-verify --note ...``).
+    - ``handed-back``: all of its work is done and the card is with a person.
+
+    Finished cards (complete, closed) are left out unless ``include_done``.
+    Archived work still counts as done work; an archived card is not listed.
+    A report: it writes nothing and moves no card.
+    """
+    board = load_board(store, include_archive=True)
+    below: dict[str, list[dict]] = {}
+    for t in board:
+        if t.get("parent") and not t.get("tracker"):
+            below.setdefault(str(t["parent"]).upper(), []).append(t)
+
+    def work_of(card_id: str) -> list[dict]:
+        out, stack, seen = [], [str(card_id).upper()], set()
+        while stack:
+            for child in below.get(stack.pop(), []):
+                key = str(child["id"]).upper()
+                if key in seen:
+                    continue  # a parent cycle must not loop
+                seen.add(key)
+                out.append(child)
+                stack.append(key)
+        return sorted(out, key=lambda t: str(t["id"]))
+
+    report = []
+    for t in board:
+        if not t.get("tracker") or t.get("archived"):
+            continue
+        status = t["effective_status"]
+        if status in parser.RESOLVED_STATUSES and not include_done:
+            continue
+        work = work_of(t["id"])
+        done = [w for w in work if w["effective_status"] in parser.RESOLVED_STATUSES]
+        if not work:
+            state = "unplanned"
+        elif len(done) < len(work):
+            state = "in-flight"
+        else:
+            state = "handed-back" if status in _HANDED_BACK else "hand-back"
+        report.append({
+            "id": t["id"],
+            "title": t["title"],
+            "status": status,
+            "tracker": t["tracker"],
+            "state": state,
+            "done": len(done),
+            "work": [{"id": w["id"], "type": w["type"], "title": w["title"],
+                      "status": w["effective_status"]} for w in work],
+        })
+    return report
 
 
 def _create_mirrored(store: TicketStore, tracker, task: dict, want: dict,

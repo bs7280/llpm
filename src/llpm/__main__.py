@@ -228,14 +228,51 @@ def _build_parser():
             "and notes below a ticket are llpm's and are left alone. Status follows "
             "the tracker only when the tracker's status changed since the last pull. "
             "Nothing is deleted: a task gone from the tracker is reported. Changes "
-            "made through llpm ('status', 'blocker', 'create', 'comment') go to the "
-            "tracker first and reach the board only if the tracker accepts them."
+            "made through llpm to a mirrored ticket ('status', 'blocker', 'comment') "
+            "go to the tracker first and reach the board only if the tracker accepts "
+            "them. 'llpm create' makes a ticket of llpm's own, which the tracker never "
+            "sees, unless the board sets [tracker] create = \"tracker\"; a ticket made "
+            "that way, or detached with 'llpm detach', is left alone by a pull."
         ),
         help="Mirror the board's outside tracker into its tickets",
     )
     p_pull.add_argument("--dry-run", action="store_true", dest="dry_run",
                         help="Report what would change; write nothing")
     p_pull.add_argument("--json", action="store_true", help="Output the report as JSON")
+
+    # -- detach --
+    p_detach = subparsers.add_parser(
+        "detach",
+        description=(
+            "Make tickets mirrored from the board's outside tracker llpm's own. "
+            "Each keeps its id, aliases, status, body, edges and the notes below "
+            "it, and loses the keys that tie it to its card, so llpm owns every "
+            "field and 'llpm pull' leaves it alone. For cards an agent wrote, on a "
+            "board that should hold only what people wrote. The tracker is not "
+            "told: the card stays until a person removes it. Every id is checked "
+            "before anything is written."
+        ),
+        help="Make mirrored tickets llpm's own (their cards are not touched)",
+    )
+    p_detach.add_argument("ticket_ids", nargs="+", metavar="ID",
+                          help="Ticket IDs (or aliases, e.g. T130)")
+
+    # -- cards --
+    p_cards = subparsers.add_parser(
+        "cards",
+        description=(
+            "Each open card from the board's outside tracker with the work below "
+            "it: the llpm tickets whose parent chain reaches the card. Says which "
+            "cards have no work planned, which are in flight, and which have all "
+            "their work done but have not moved (HAND BACK: move the card with "
+            "'llpm status <card> review --awaiting human-verify --note \"what to "
+            "try\"'). A report: it writes nothing."
+        ),
+        help="Each tracker card with the work below it",
+    )
+    p_cards.add_argument("--all", action="store_true",
+                         help="Include finished cards (complete, closed)")
+    p_cards.add_argument("--json", action="store_true", help="Output as JSON")
 
     # -- comment --
     p_comment = subparsers.add_parser(
@@ -621,6 +658,8 @@ def _run(args, parser, subparsers) -> None:
         "status": commands.cmd_status,
         "pull": commands.cmd_pull,
         "comment": commands.cmd_comment,
+        "detach": commands.cmd_detach,
+        "cards": commands.cmd_cards,
         "set": commands.cmd_set,
         "archive": commands.cmd_archive,
         "delete": commands.cmd_delete,

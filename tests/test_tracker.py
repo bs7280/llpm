@@ -100,6 +100,11 @@ class Board:
     def pull(self, **kw) -> dict:
         return service.pull(self.store, today=TODAY, **kw)
 
+    def every_ticket_is_a_card(self) -> None:
+        """[tracker] create = "tracker": FEAT-017's board, where `llpm create`
+        makes a card. The default is "local" (FEAT-018)."""
+        self.store.tracker = tracker.build(command_config(create="tracker"))
+
 
 @pytest.fixture
 def board(tmp_path, monkeypatch):
@@ -304,6 +309,7 @@ class TestWriteThrough:
         assert board.fm("DS-2")["status"] == "open"
 
     def test_create_takes_the_trackers_id(self, board):
+        board.every_ticket_is_a_card()
         result = service.create_ticket(board.store, "task", "T140 wind", body="Add wind.\n",
                                        origin="human", today=TODAY)
         assert result["id"] == "DS-13" and result["status"] == "open"
@@ -315,11 +321,13 @@ class TestWriteThrough:
         assert board.pull()["unchanged"] == 5   # the mirror already agrees with the tracker
 
     def test_an_agents_create_lands_in_the_draft_column(self, board):
+        board.every_ticket_is_a_card()
         result = service.create_ticket(board.store, "task", "maybe later", origin="agent", today=TODAY)
         assert result["status"] == "draft"
         assert board.tracked(13)["state"] == "Ideas"
 
     def test_a_refused_create_makes_no_ticket(self, board, monkeypatch):
+        board.every_ticket_is_a_card()
         monkeypatch.setenv("FAKE_TRACKER_REFUSE", "create")
         with pytest.raises(service.TrackerRefused):
             service.create_ticket(board.store, "task", "T141 nope", origin="human", today=TODAY)
@@ -398,6 +406,148 @@ class TestGuard:
         bare.tracker = tracker.Tracker({"status": STATUS})   # kind "base", not "command"
         with pytest.raises(service.Invalid, match="no \\[tracker\\] of that kind"):
             service.set_status(bare, "DS-2", "in-progress", today=TODAY)
+
+
+# -- the board is people's, the work is llpm's (FEAT-018) -----------------------
+
+READY = "## Acceptance Criteria\n- towns load in under two seconds\n"
+
+
+class TestLocalTickets:
+    """`[tracker] create = "local"`, the default: the tracker's cards are what
+    people wrote, and `llpm create` makes llpm's own tickets beside them."""
+
+    def task(self, board, title, **kw) -> str:
+        kw.setdefault("origin", "human")
+        return service.create_ticket(board.store, "task", title, today=TODAY, **kw)["id"]
+
+    def test_create_is_local_and_the_tracker_never_hears_of_it(self, board):
+        before = board.state
+        new_id = self.task(board, "Profile the town load", parent="DS-3", body=READY)
+        assert new_id == "TASK-001"
+        assert board.state == before
+        fm = board.fm("TASK-001")
+        assert fm["parent"] == "DS-3" and fm["status"] == "open"
+        assert not set(tracker.TRACKER_FIELDS) & set(fm)
+        assert service.get_ticket(board.store, "DS-3")["children"] == ["TASK-001"]
+
+    def test_a_card_is_named_by_its_alias(self, board):
+        assert board.fm(self.task(board, "Fix it", parent="t130"))["parent"] == "DS-2"
+
+    def test_a_ticket_needs_no_card(self, board):
+        new_id = self.task(board, "Cheaper harness runs")
+        assert board.fm(new_id)["parent"] is None
+
+    def test_a_local_tickets_status_is_llpms(self, board):
+        new_id = self.task(board, "Profile the town load", parent="DS-1", body=READY)
+        before = board.state
+        service.set_status(board.store, new_id, "in-progress", today=TODAY)
+        assert board.fm(new_id)["status"] == "in-progress"
+        assert board.state == before
+        report = board.pull()
+        assert (report["created"], report["updated"], report["unchanged"]) == ([], [], 4)
+        assert board.fm(new_id)["status"] == "in-progress"
+
+    def test_the_create_mode_must_be_one_llpm_knows(self):
+        with pytest.raises(tracker.TrackerError, match="create = 'cards': must be one of local, tracker"):
+            tracker.build(command_config(create="cards"))
+
+    def test_detach_makes_a_mirrored_ticket_llpms_own(self, board):
+        assert service.detach(board.store, ["T130", "DS-12", "ds-2"], today=TODAY) == {
+            "detached": ["DS-2", "DS-12"]}
+        fm = board.fm("DS-2")
+        assert not {"tracker", "tracker_id", "tracker_status", "tracker_url"} & set(fm)
+        assert (fm["aliases"], fm["status"], fm["blockers"]) == (["T130"], "open", ["DS-1"])
+
+        # llpm owns the status now: the card does not move
+        service.set_status(board.store, "T130", "deferred", today=TODAY)
+        assert board.tracked(2)["state"] == "To Do"
+
+        # and a pull never takes it back, whatever happens to the card
+        board.edit_tracker(2, state="Done", title="T130 renamed on the board")
+        report = board.pull()
+        assert sorted(report["detached"]) == ["DS-12", "DS-2"]
+        assert (report["updated"], report["missing"], report["unchanged"]) == ([], [], 2)
+        fm = board.fm("DS-2")
+        assert (fm["title"], fm["status"]) == ("T130 start card", "deferred")
+
+    def test_a_detached_ticket_whose_card_is_removed_is_not_missing(self, board):
+        service.detach(board.store, ["DS-3"], today=TODAY)
+        state = board.state
+        state["tasks"] = [t for t in state["tasks"] if t["number"] != 3]
+        board.write_state(state)
+        report = board.pull()
+        assert (report["missing"], report["detached"]) == ([], [])
+        assert board.fm("DS-3")["title"] == "An idea with no number"
+
+    def test_detach_checks_every_id_before_it_writes(self, board):
+        local = self.task(board, "Already llpm's")
+        with pytest.raises(service.Invalid, match=f"{local} is not mirrored.*already llpm's own"):
+            service.detach(board.store, ["DS-2", local], today=TODAY)
+        assert board.fm("DS-2")["tracker"] == "command"
+        with pytest.raises(service.NotFound):
+            service.detach(board.store, ["DS-2", "DS-999"], today=TODAY)
+        assert board.fm("DS-2")["tracker"] == "command"
+
+    def ready_card_and_ticket(self, board) -> str:
+        """DS-2 as an open card that lacks nothing a worker would need, and a
+        local ticket just as ready."""
+        board.edit_tracker(2, blockers=[])
+        board.pull()
+        ref, fm, _body = board.store.read("DS-2")
+        board.store.write(ref, fm, READY)
+        local = self.task(board, "Profile the town load", parent="DS-2", body=READY)
+        for ticket_id in ("DS-2", local):
+            service.set_fields(board.store, ticket_id,
+                               {"effort": "small", "model_tier": "light"}, today=TODAY)
+        return local
+
+    def test_next_hands_out_the_work_never_the_card(self, board):
+        local = self.ready_card_and_ticket(board)
+        assert [t["id"] for t in service.next_tickets(board.store, limit=5)] == [local]
+        board.every_ticket_is_a_card()
+        assert [t["id"] for t in service.next_tickets(board.store, limit=5)] == ["DS-2", local]
+
+    def test_lint_names_a_card_only_when_asked(self, board):
+        self.ready_card_and_ticket(board)
+        service.set_fields(board.store, "DS-2", {"effort": None}, today=TODAY)
+        assert service.lint_tickets(board.store) == []
+        assert service.lint_tickets(board.store, ids=["T130"])[0]["problems"] == ["card"]
+        board.every_ticket_is_a_card()
+        assert service.lint_tickets(board.store)[0]["problems"] == ["no-effort"]
+
+    def test_cards_says_what_each_card_is_owed(self, board):
+        feature = service.create_ticket(board.store, "feature", "Towns load faster",
+                                        parent="DS-1", origin="human", today=TODAY)["id"]
+        tasks = [self.task(board, title, parent=feature, body=READY)
+                 for title in ("Profile it", "Fix what it finds")]
+        self.task(board, "Cheaper harness runs", body=READY)   # serves no card
+
+        def cards(**kw):
+            return {c["id"]: c for c in service.cards(board.store, **kw)}
+
+        report = cards()
+        assert sorted(report) == ["DS-1", "DS-12", "DS-2", "DS-3"]
+        assert report["DS-1"]["state"] == "in-flight" and report["DS-1"]["done"] == 0
+        assert [w["id"] for w in report["DS-1"]["work"]] == [feature, *tasks]
+        # DS-12 is DS-2's subtask in the tracker: a card of its own, not DS-2's work
+        assert (report["DS-2"]["state"], report["DS-2"]["work"]) == ("unplanned", [])
+
+        for ticket_id in (*tasks, feature):
+            service.set_status(board.store, ticket_id, "complete", today=TODAY)
+        assert cards()["DS-1"]["state"] == "hand-back"
+
+        # handing back is one explicit move, with a line for the card's people
+        service.set_status(board.store, "DS-1", "review", awaiting="human-verify", today=TODAY,
+                           note="Towns load in half the time. Try a Huge one.")
+        assert board.tracked(1)["state"] == "To test"
+        assert board.state["comments"] == [[1, "Towns load in half the time. Try a Huge one."]]
+        assert cards()["DS-1"]["state"] == "handed-back"
+
+        board.edit_tracker(1, state="Done")
+        board.pull()
+        assert "DS-1" not in cards()
+        assert cards(include_done=True)["DS-1"]["done"] == 3
 
 
 # -- ids and aliases ------------------------------------------------------------
@@ -500,6 +650,33 @@ class TestCli:
         main(["blocker", "add", "T130", "--blocked-by", "T129"])
         assert "DS-2: now blocked by 'DS-1'" in capsys.readouterr().out
         assert project.tracked(2)["blockers"] == [1]
+
+    def test_create_cards_and_detach(self, project, capsys):
+        main(["pull"])
+        capsys.readouterr()
+        main(["create", "task", "Profile it", "--parent", "T130", "--origin", "human"])
+        assert "Created TASK-001: Profile it" in capsys.readouterr().out
+        assert [t["number"] for t in project.state["tasks"]] == [1, 2]
+
+        main(["cards"])
+        out = capsys.readouterr().out
+        assert "DS-2     [To Do] T130 start card -- 0/1 done (TASK-001 draft)" in out
+        assert "DS-1     [In Progress] T129 rules and screens -- no work planned" in out
+        assert "2 cards: 1 in flight, 1 no work planned" in out
+
+        main(["status", "TASK-001", "complete"])
+        capsys.readouterr()
+        main(["cards"])
+        assert "-- HAND BACK: 1/1 done, and the card has not moved" in capsys.readouterr().out
+
+        main(["detach", "T129"])
+        assert "DS-1: detached; llpm owns it now, and its card was not touched" in capsys.readouterr().out
+        main(["pull"])
+        out = capsys.readouterr().out
+        assert "DS-1: detached, llpm's own ticket; its card is still in the tracker" in out
+        assert "command: 2 tasks -- 0 created, 0 updated, 1 unchanged, 1 detached" in out
+        main(["cards", "--json"])
+        assert [c["id"] for c in json.loads(capsys.readouterr().out)] == ["DS-2"]
 
     def test_a_refusal_is_one_error_line(self, project, capsys, monkeypatch):
         main(["pull"])

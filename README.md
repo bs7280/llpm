@@ -49,12 +49,39 @@ ca   = "/path/to/rootCA.pem"           # optional — see TLS trust below
 
 ## Outside trackers (`[tracker]`)
 
-A repo whose tasks live in someone else's tracker (a Kaneo board, GitHub issues)
-can still have an llpm board. Add a `[tracker]` table and the board becomes a
-mirror of the tracker, with llpm's own notes on top. People who use the tracker
-directly never need llpm, and never see it.
+A repo that shares a tracker with other people (a Kaneo board, GitHub issues)
+can still have an llpm board. Add a `[tracker]` table and the tracker's cards
+are mirrored into the board as tickets. People who use the tracker directly
+never need llpm, and never see it.
 
-Each field has one owner, so there is nothing to merge:
+**The cards are people's; the work is llpm's.** A card says what someone wants
+("towns load slowly"). The tickets that get it done (profile it, fix it, measure
+again) are ordinary llpm tickets that the tracker never hears of. Each names the
+card it serves as its `parent`, so several tickets can serve one card, and a
+ticket that serves none is fine:
+
+```bash
+llpm create task "Profile the town load" --parent DS-70   # TASK-001: no card is made
+llpm cards                           # each open card and the work below it
+llpm status DS-70 review --awaiting human-verify \
+     --note "Towns load in half the time. Try a Huge one."   # hand the card back
+```
+
+`llpm cards` says what each card is owed: no work planned, work in flight, or
+`HAND BACK` when all of its work is done and the card has not moved. Moving it
+is the one thing llpm writes to the tracker for a card, and it is always a
+command someone ran: nothing moves a card by itself. `llpm next` hands out the
+work below a card, never the card.
+
+A card an agent wrote can leave the board without losing its history:
+`llpm detach DS-115 DS-116` makes those tickets llpm's own (same id, aliases,
+body and edges). The cards are not touched; removing them is a person's call,
+and until then `llpm pull` reports the tickets as detached and leaves them alone.
+
+Set `create = "tracker"` in `[tracker]` for the other kind of board, where the
+tracker is the whole task list and `llpm create` should make a card.
+
+On a mirrored ticket each field has one owner, so there is nothing to merge:
 
 | Owner | Fields | How a change travels |
 |---|---|---|
@@ -68,6 +95,7 @@ url = "https://board.example.com"
 project = "DS"                    # the project's key: the "DS" of DS-12
 api_key_env = "KANEO_API_KEY"     # the NAME of the variable holding the key
 alias_pattern = '^(T\d+)\b'       # optional: a card titled "T130 ..." answers to T130
+# create = "tracker"              # `llpm create` makes a card; the default, "local", makes an llpm ticket
 
 [tracker.status]                  # tracker status -> llpm status
 "Ideas"       = "draft"
@@ -92,7 +120,7 @@ llpm status DS-12 review --note "42 passed"   # moves the card, leaves the note 
 llpm status T130 in-progress         # an alias works anywhere an id does
 llpm blocker add DS-12 --blocked-by DS-10     # the tracker holds the relation
 llpm comment DS-12 "second look: merge"
-llpm create task "T140 wind"         # the tracker makes the card and gives the id
+llpm create task "T140 wind"         # with create = "tracker": the tracker makes the card and gives the id
 ```
 
 What to expect:

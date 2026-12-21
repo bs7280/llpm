@@ -13,6 +13,17 @@ issues, ...) keeps a mirror of them as ordinary llpm tickets. The split:
 One owner per field, one direction per field, so there is nothing to merge and
 no sync engine. People who use the tracker directly never need llpm.
 
+**Whose are the new tickets?** (FEAT-018) ``[tracker] create`` says where
+``llpm create`` puts one:
+
+- ``"local"`` (the default): the tracker's cards are what people wrote, and
+  the work is llpm's own tickets beside them. A new ticket is an ordinary llpm
+  ticket (``TASK-001``) that the tracker never hears of; it names the card it
+  serves as its ``parent``. Several tickets can serve one card, and a ticket
+  needs none.
+- ``"tracker"``: every new ticket is a card, created in the tracker first.
+  For a board whose tracker really is the task list.
+
 Two halves, kept apart on purpose:
 
 - **Vocabulary is config.** Which tracker status is which llpm status is a
@@ -54,6 +65,9 @@ TRACKER_OWNED = ("title", "parent")
 # other task is this one's parent.
 RELATION_KINDS = ("blocker", "parent")
 
+# Where `llpm create` puts a new ticket on a board with a tracker (FEAT-018).
+CREATE_MODES = ("local", "tracker")
+
 
 class Tracker:
     """Base class: the vocabulary half, plus the five verbs to implement.
@@ -70,6 +84,14 @@ class Tracker:
     def __init__(self, config: dict) -> None:
         self.config = dict(config or {})
         self.default_type = self.config.get("default_type", "task")
+        create = str(self.config.get("create", "local"))
+        if create not in CREATE_MODES:
+            raise TrackerError(
+                f"[tracker] create = {create!r}: must be one of {', '.join(CREATE_MODES)}"
+            )
+        # True when `llpm create` makes a card; False when new tickets are
+        # llpm's own and the tracker's cards are left to its people.
+        self.creates_cards = create == "tracker"
         pattern = self.config.get("alias_pattern")
         try:
             self._alias_re = re.compile(pattern) if pattern else None

@@ -757,13 +757,73 @@ def cmd_pull(args) -> None:
         print(f"{item['id']}: {would}updated ({', '.join(item['changes'])})")
     for ticket_id in result["missing"]:
         print(f"{ticket_id}: no longer in the tracker (left as it is)")
+    for ticket_id in result["detached"]:
+        print(f"{ticket_id}: detached, llpm's own ticket; its card is still in the tracker (left as it is)")
     for warning in result["warnings"]:
         print(f"Warning: {warning}", file=sys.stderr)
     print(
         f"{result['tracker']}: {result['tasks']} tasks -- {len(result['created'])} {would}created, "
         f"{len(result['updated'])} {would}updated, {result['unchanged']} unchanged"
         + (f", {len(result['missing'])} missing" if result["missing"] else "")
+        + (f", {len(result['detached'])} detached" if result["detached"] else "")
     )
+
+
+def cmd_detach(args) -> None:
+    """Make mirrored tickets llpm's own (FEAT-018). The rules live in
+    ``service.detach``."""
+    store, docs_root = _resolve_store_and_root(args)
+
+    with _cli_errors():
+        result = service.detach(store, args.ticket_ids, today=_today())
+
+    for ticket_id in result["detached"]:
+        print(f"{ticket_id}: detached; llpm owns it now, and its card was not touched")
+
+
+_CARD_STATES = {
+    "hand-back": "HAND BACK",
+    "in-flight": "in flight",
+    "handed-back": "with a person",
+    "unplanned": "no work planned",
+}
+
+
+def cmd_cards(args) -> None:
+    """Each card with the work below it (FEAT-018). The rules live in
+    ``service.cards``."""
+    store, docs_root = _resolve_store_and_root(args)
+
+    with _cli_errors():
+        report = service.cards(store, include_done=getattr(args, "all", False))
+
+    if getattr(args, "json", False):
+        _json_out(report)
+        return
+    if not report:
+        print("No open cards.")
+        return
+
+    # What needs doing first: hand-backs, then work in flight, then the rest.
+    order = list(_CARD_STATES)
+    report.sort(key=lambda c: order.index(c["state"]))
+    for card in report:
+        column = (card["tracker"] or {}).get("status") or card["status"]
+        line = f"{card['id']:<8} [{column}] {card['title']}"
+        work = card["work"]
+        if card["state"] == "unplanned":
+            print(f"{line} -- no work planned")
+            continue
+        left = ", ".join(f"{w['id']} {w['status']}" for w in work
+                         if w["status"] not in parser.RESOLVED_STATUSES)
+        tail = f"{card['done']}/{len(work)} done" + (f" ({left})" if left else "")
+        if card["state"] == "hand-back":
+            tail = f"HAND BACK: {tail}, and the card has not moved"
+        print(f"{line} -- {tail}")
+
+    counts = {state: sum(1 for c in report if c["state"] == state) for state in order}
+    print(f"{len(report)} cards: " + ", ".join(
+        f"{n} {_CARD_STATES[state].lower()}" for state, n in counts.items() if n))
 
 
 def cmd_comment(args) -> None:
