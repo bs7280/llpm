@@ -434,6 +434,35 @@ class TestLocalTickets:
     def test_a_card_is_named_by_its_alias(self, board):
         assert board.fm(self.task(board, "Fix it", parent="t130"))["parent"] == "DS-2"
 
+    def test_a_local_ticket_answers_to_the_number_in_its_title(self, board):
+        new_id = self.task(board, "T301 wind", parent="DS-3")
+        assert board.fm(new_id)["aliases"] == ["T301"]
+        got = service.get_ticket(board.store, "t301")
+        assert (got["id"], got["aliases"], got["tracker"]) == (new_id, ["T301"], None)
+        assert "aliases" not in board.fm(self.task(board, "no number here"))
+
+        # the handle follows the title, and is dropped with it
+        service.set_fields(board.store, "T301", {"title": "T302 wind"}, today=TODAY)
+        assert board.fm(new_id)["aliases"] == ["T302"]
+        service.set_fields(board.store, "T302", {"title": "T302 more wind"}, today=TODAY)
+        assert board.fm(new_id)["aliases"] == ["T302"]
+        service.set_fields(board.store, new_id, {"title": "wind"}, today=TODAY)
+        assert "aliases" not in board.fm(new_id)
+
+    def test_a_number_that_is_taken_is_refused(self, board):
+        with pytest.raises(service.Conflict, match="'T130' already names ticket DS-2"):
+            self.task(board, "T130 again")
+        new_id = self.task(board, "T301 wind")
+        with pytest.raises(service.Conflict, match="'T130' already names ticket DS-2"):
+            service.set_fields(board.store, new_id, {"title": "T130 wind"}, today=TODAY)
+        assert board.fm(new_id)["title"] == "T301 wind"
+        assert len(list((board.docs / "tickets").glob("TASK-*.md"))) == 1
+
+    def test_a_detached_ticket_keeps_its_number_in_listings(self, board):
+        service.detach(board.store, ["T130"], today=TODAY)
+        row = next(t for t in service.list_tickets(board.store) if t["id"] == "DS-2")
+        assert (row["aliases"], row["tracker"]) == (["T130"], None)
+
     def test_a_ticket_needs_no_card(self, board):
         new_id = self.task(board, "Cheaper harness runs")
         assert board.fm(new_id)["parent"] is None

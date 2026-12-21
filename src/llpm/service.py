@@ -94,6 +94,25 @@ def is_card(store: TicketStore, ticket: dict) -> bool:
     return tracker is None or not tracker.creates_cards
 
 
+def _local_aliases(store: TicketStore, title: str, own_id: str | None = None) -> list[str]:
+    """The handles one of llpm's own tickets takes from its title, on a board
+    whose cards answer to a number there (``[tracker] alias_pattern``): a
+    ticket titled "T301 wind" answers to T301, as a card would. Empty on a
+    board with no tracker. A handle another ticket already answers to is
+    refused, so a handle never becomes ambiguous by accident."""
+    tracker = tracker_of(store)
+    if tracker is None:
+        return []
+    aliases = tracker.aliases_for(title)
+    for alias in aliases:
+        owner = resolve_id(store, alias)
+        if owner.upper() != (own_id or "").upper() and store.exists(owner):
+            raise Conflict(
+                f"'{alias}' already names ticket {owner}. Give this one another number."
+            )
+    return aliases
+
+
 def _owning_tracker(store: TicketStore, fm: dict, what: str):
     """The tracker that owns ``what`` on this ticket: None for a ticket that
     isn't mirrored, the board's tracker for one that is, and ``Invalid`` when
@@ -280,6 +299,9 @@ def ticket_dict(
             "url": fm.get("tracker_url"),
             "aliases": fm.get("aliases") or [],
         } if fm.get("tracker") else None,
+        # Other names the ticket answers to ("T130"). On every ticket, because
+        # a local or detached one keeps its handle and has no `tracker` (FEAT-018).
+        "aliases": fm.get("aliases") or [],
         "created": fm.get("created"),
         "updated": fm.get("updated"),
         "completed": fm.get("completed"),
@@ -302,7 +324,7 @@ TICKET_FIELDS = frozenset({
     "awaiting", "priority", "effort", "model_tier", "parent", "children",
     "blockers", "serves", "waits_on", "after", "tags", "requires_human",
     "milestone", "batch", "resource", "hours", "origin", "created_by",
-    "commits", "managed_by", "tracker", "created", "updated", "completed",
+    "commits", "managed_by", "tracker", "aliases", "created", "updated", "completed",
     "archived", "path",
 })
 
@@ -1062,6 +1084,8 @@ def create_ticket(
             result["ticket"] = ticket_dict(store, ref, fm, body=text, children_by_parent={})
         return result
 
+    aliases = _local_aliases(store, title)
+
     for _ in range(_MAX_CREATE_RETRIES):
         ticket_id = parser.next_id(store, ticket_type)
         filename = f"{ticket_id}_{_slugify(title)}.md"
@@ -1081,6 +1105,8 @@ def create_ticket(
             origin=origin,
             created_by=created_by,
         )
+        if aliases:
+            content = _inject_frontmatter(content, {"aliases": aliases})
         try:
             ref = store.create_exclusive(filename, content)
         except FileExistsError:
@@ -1250,8 +1276,17 @@ def set_fields(
         for field, value in fields.items()
     ]
 
+    # A local ticket's handle follows its title, on a board that has handles.
+    aliases = None
+    if "title" in fields and not fm.get("tracker") and tracker_of(store) is not None:
+        aliases = _local_aliases(store, str(fields["title"]), own_id=fm["id"])
+
     for change in changes:
         fm[change["field"]] = change["value"]
+    if aliases is not None:
+        fm.pop("aliases", None)
+        if aliases:
+            fm["aliases"] = aliases
     fm["updated"] = today or _today()
     write_ticket(store, ref, fm, body)
 

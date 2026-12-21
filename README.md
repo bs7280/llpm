@@ -67,6 +67,10 @@ llpm status DS-70 review --awaiting human-verify \
      --note "Towns load in half the time. Try a Huge one."   # hand the card back
 ```
 
+On a board with an `alias_pattern`, llpm's own tickets take the same handle a
+card would: one titled "T301 wind" answers to `T301` (`llpm show T301`), and a
+number another ticket already has is refused.
+
 `llpm cards` says what each card is owed: no work planned, work in flight, or
 `HAND BACK` when all of its work is done and the card has not moved. Moving it
 is the one thing llpm writes to the tracker for a card, and it is always a

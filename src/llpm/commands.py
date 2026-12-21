@@ -657,10 +657,10 @@ def cmd_show(args) -> None:
     if fm.get("tracker"):
         raw = f" ({fm['tracker_status']})" if fm.get("tracker_status") else ""
         print(f"Tracker:   {fm['tracker']} {fm.get('tracker_id') or fm.get('id')}{raw}")
-        if fm.get("aliases"):
-            print(f"Aliases:   {', '.join(fm['aliases'])}")
-        if fm.get("tracker_url"):
-            print(f"URL:       {fm['tracker_url']}")
+    if fm.get("aliases"):
+        print(f"Aliases:   {', '.join(fm['aliases'])}")
+    if fm.get("tracker") and fm.get("tracker_url"):
+        print(f"URL:       {fm['tracker_url']}")
 
     tags = fm.get("tags") or []
     print(f"Tags:      {', '.join(tags) if tags else '-'}")
