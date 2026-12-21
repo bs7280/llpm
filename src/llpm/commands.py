@@ -411,6 +411,12 @@ def _json_out(data) -> None:
 
 # -- Commands --
 
+def _label(ticket: dict) -> str:
+    """What a one-line listing calls a ticket: its gist when it has one (the
+    plain sentence a person reads at a glance), else its title."""
+    return ticket.get("gist") or ticket["title"]
+
+
 def cmd_init(args) -> None:
     cfg = _resolve_store_config(args)
 
@@ -484,7 +490,7 @@ def cmd_list(args) -> None:
         tier = t["model_tier"]
         tier_chip = f" [{tier}]" if tier else ""
         print(f"{t['id']:<16} {t['type']:<11} {t['effective_status']:<15} "
-              f"{t['priority']:<11} {t['title']}{tier_chip}")
+              f"{t['priority']:<11} {_label(t)}{tier_chip}")
 
 
 def cmd_board(args) -> None:
@@ -531,7 +537,7 @@ def cmd_board(args) -> None:
                     f"  [awaiting: {fm['awaiting']}]"
                     if col_name == "review" and fm.get("awaiting") else ""
                 )
-                print(f"  {indicator} {fm['id']:<16} {fm['title']}{tier_chip}{serves_chip}{awaiting_chip}")
+                print(f"  {indicator} {fm['id']:<16} {_label(fm)}{tier_chip}{serves_chip}{awaiting_chip}")
         print()
 
 
@@ -567,7 +573,7 @@ def cmd_backlog(args) -> None:
             for path, fm in items:
                 tier = fm.get("model_tier")
                 tier_chip = f" [{tier}]" if tier else ""
-                print(f"  {fm['id']:<16} {fm['type']:<11} {fm['priority']:<11} {fm['title']}{tier_chip}")
+                print(f"  {fm['id']:<16} {fm['type']:<11} {fm['priority']:<11} {_label(fm)}{tier_chip}")
         print()
 
 
@@ -588,6 +594,8 @@ def cmd_show(args) -> None:
     print(f"ID:        {fm['id']}")
     print(f"Type:      {fm['type']}")
     print(f"Title:     {fm['title']}")
+    if fm.get("gist"):
+        print(f"Gist:      {fm['gist']}")
     print(f"Status:    {eff_status}")
     if fm.get("awaiting"):
         print(f"Awaiting:  {fm['awaiting']}")
@@ -688,6 +696,7 @@ def cmd_create(args) -> None:
             store,
             args.ticket_type,
             args.title,
+            gist=getattr(args, "gist", None),
             body=_read_body(args),
             parent=getattr(args, "parent", None),
             priority=getattr(args, "priority", None),
@@ -703,7 +712,11 @@ def cmd_create(args) -> None:
         )
 
     print(f"Created {result['id']}: {result['title']}")
+    if result.get("gist"):
+        print(f"Gist: {result['gist']}")
     print(f"File: {result['path']}")
+    if result.get("hint"):
+        print(f"Hint: {result['hint']}")
 
 
 def cmd_status(args) -> None:
@@ -1576,7 +1589,7 @@ def cmd_next(args) -> None:
         tier = t["model_tier"]
         tier_chip = f" [{tier}]" if tier else ""
         print(f"{t['id']:<16} {t['type']:<11} {t['priority']:<11} "
-              f"{t['effort'] or '-':<11} {t['title']}{tier_chip}")
+              f"{t['effort'] or '-':<11} {_label(t)}{tier_chip}")
 
 
 # -- serve (FEAT-015) --

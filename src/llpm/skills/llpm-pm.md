@@ -20,6 +20,12 @@ Review the output and form a mental model of the project's current state before 
 
 ### 1. Triage the TODO Inbox
 
+Every ticket you file gets a `--gist`: one plain sentence saying what it gets done, the way
+you'd say it to the person who asked for it -- no jargon, no ticket numbers, at most 160
+characters. Titles end up as labels only the author understands; the gist is what a person
+reads in `llpm board`/`list`/`next` instead. `llpm create` prints a `Hint:` when it's missing;
+add it with `llpm set <ID> gist="..."`.
+
 Humans dump quick ideas into the TODO inbox. Your job is to triage them into proper tickets or discard them.
 
 ```bash
@@ -28,7 +34,9 @@ llpm todo -l
 
 # For each item, decide: create a ticket, or discard
 # Example: TODO #3 is "rate limiting on API"
-llpm create feature "API Rate Limiting" --priority high --body "## Problem
+llpm create feature "API Rate Limiting" --priority high \
+  --gist "Stop one client from flooding the API and slowing it down for everyone" \
+  --body "## Problem
 
 Users can overwhelm the API with requests. We need rate limiting to protect service stability.
 
@@ -180,7 +188,8 @@ llpm show FEAT-003
 # Edit the markdown file to add the note to the body
 
 # User reports a bug
-llpm create task "Fix 500 error on /users endpoint" --priority high --tags bug --body "## Description
+llpm create task "Fix 500 error on /users endpoint" --priority high --tags bug \
+  --gist "Make the user list page load again instead of erroring" --body "## Description
 
 Users are seeing 500 errors when hitting /users. Needs immediate investigation.
 

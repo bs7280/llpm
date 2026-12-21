@@ -123,6 +123,15 @@ def _build_parser():
         help="Ticket type (epic, feature, task, research, or custom). Must have a matching template in llpm/templates/.",
     )
     p_create.add_argument("title", help="Human-readable title for the ticket")
+    p_create.add_argument(
+        "--gist", metavar="SENTENCE",
+        help=(
+            "One plain sentence saying what this ticket gets done, the way you'd "
+            "say it to a person -- no jargon, no ticket numbers (<=160 chars). "
+            "Shown in place of the title in list/board/next. Strongly encouraged; "
+            "add it later with: llpm set <ID> gist=\"...\""
+        ),
+    )
     p_create.add_argument("--body", help="Inline body text (replaces template body, sets status to 'open')")
     p_create.add_argument("--body-file", help="Path to a file containing the body text")
     p_create.add_argument("--parent", help="Parent ticket ID (validated to exist)")

@@ -129,6 +129,7 @@ If you find a problem while implementing that's outside the scope of your ticket
 ```bash
 # Create a new ticket for the issue
 llpm create task "Fix SQL injection in user query" \
+  --gist "Close a hole that lets anyone read other users' data" \
   --priority high \
   --tags bug \
   --body "## Description

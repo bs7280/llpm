@@ -125,6 +125,29 @@ class TestCreate:
         assert "## Problem" in body  # template body preserved
 
     @patch.object(commands, "_today", return_value="2026-03-20")
+    def test_create_with_gist_shows_in_listings(self, mock_today, docs_root, capsys):
+        run_cli("create", "task", "Wire TicketStore scope", "--gist",
+                "Stop the board showing stale statuses", docs_root=docs_root)
+        out = capsys.readouterr().out
+        assert "Gist: Stop the board showing stale statuses" in out
+        assert "Hint:" not in out
+        run_cli("list", docs_root=docs_root)
+        listing = capsys.readouterr().out
+        assert "Stop the board showing stale statuses" in listing
+        assert "Wire TicketStore scope" not in listing
+        run_cli("show", "TASK-002", docs_root=docs_root)
+        shown = capsys.readouterr().out
+        assert "Title:     Wire TicketStore scope" in shown
+        assert "Gist:      Stop the board showing stale statuses" in shown
+
+    @patch.object(commands, "_today", return_value="2026-03-20")
+    def test_create_without_gist_hints(self, mock_today, docs_root, capsys):
+        run_cli("create", "task", "Bare", docs_root=docs_root)
+        out = capsys.readouterr().out
+        assert 'Hint: No gist.' in out
+        assert "llpm set TASK-002 gist=" in out
+
+    @patch.object(commands, "_today", return_value="2026-03-20")
     def test_create_with_body(self, mock_today, docs_root, capsys):
         run_cli("create", "task", "Do thing", "--body", "Custom body here", docs_root=docs_root)
         out = capsys.readouterr().out

@@ -94,11 +94,18 @@ For technical questions where you have a recommendation, state it:
 
 ### 4. Break Features into Tasks
 
-Once the spec is solid, create concrete implementation tasks:
+Once the spec is solid, create concrete implementation tasks.
+
+Every ticket you file gets a `--gist`: one plain sentence saying what it gets done, the way
+you'd say it to the person who asked for it -- no jargon, no ticket numbers, at most 160
+characters. Titles end up as labels only the author understands; the gist is what a person
+reads in `llpm board`/`list`/`next` instead. `llpm create` prints a `Hint:` when it's missing;
+add it with `llpm set <ID> gist="..."`.
 
 ```bash
 # Create tasks under the feature
 llpm create task "Create User model with password hashing" \
+  --gist "Store users' passwords safely so they can log in" \
   --parent FEAT-001 \
   --priority high \
   --effort small \
@@ -118,6 +125,7 @@ Add a \`password_hash\` field to the User model in \`src/models/user.py\`. Use b
 Follow the existing model pattern in \`src/models/base.py\`. See \`src/models/project.py\` for reference."
 
 llpm create task "Implement registration endpoint" \
+  --gist "Let a new user sign up with an email and password" \
   --parent FEAT-001 \
   --priority high \
   --effort medium \

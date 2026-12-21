@@ -141,6 +141,11 @@ def validate_frontmatter(data: dict) -> list[str]:
     if origin is not None and origin not in VALID_ORIGINS:
         errors.append(f"Invalid origin: '{origin}'. Must be one of: {', '.join(sorted(VALID_ORIGINS))}")
 
+    # gist (one plain sentence) is optional -- a string when present
+    gist = data.get("gist")
+    if gist is not None and not isinstance(gist, str):
+        errors.append(f"Field 'gist' must be a string, got {type(gist).__name__}")
+
     # Validate ID prefix matches type
     ticket_id = data["id"]
     ticket_type = data["type"]

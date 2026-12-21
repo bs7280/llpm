@@ -53,6 +53,7 @@ class TicketCreate(BaseModel):
 
     type: str
     title: str
+    gist: str | None = None
     body: str | None = None
     parent: str | None = None
     priority: str | None = None
@@ -193,6 +194,7 @@ def make_router(store_for: StoreFor, boards: Boards | None = None) -> APIRouter:
                 store_for(repo),
                 new.type,
                 new.title,
+                gist=new.gist,
                 body=new.body,
                 parent=new.parent,
                 priority=new.priority,

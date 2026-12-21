@@ -275,6 +275,7 @@ def _tool_create_ticket(session: "Session", args: dict):
         session.store,
         _required(args, "type"),
         _required(args, "title"),
+        gist=args.get("gist"),
         body=args.get("body"),
         parent=args.get("parent"),
         priority=args.get("priority"),
@@ -378,13 +379,20 @@ TOOLS: tuple[Tool, ...] = (
         "board's intake policy opted its type in. Goal attachment is never "
         "required: `serves` (epics/features), a goal-serving `parent` or "
         "`triage` keep it out of the orphan report, and creation succeeds "
-        "either way.",
+        "either way. Always pass `gist`: titles written by agents are hard for "
+        "a person to read, and the gist is what they see instead.",
         _schema(
             ["type", "title"],
             type={"type": "string",
                   "description": "task, feature, epic, research, or any type "
                                  "the board has a template for."},
             title={"type": "string", "description": "Human-readable title."},
+            gist={"type": "string",
+                  "description": "One plain sentence saying what this ticket "
+                                 "gets done, the way you'd say it to a person "
+                                 "who never read the body: no jargon, no ticket "
+                                 "numbers, at most 160 characters. Shown in "
+                                 "place of the title in listings."},
             body={"type": "string",
                   "description": "Markdown body replacing the template's. Write "
                                  "the spec here rather than filing an empty stub."},
@@ -438,7 +446,7 @@ TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         "set_fields",
-        "Set simple frontmatter fields (title, priority, effort, model_tier, "
+        "Set simple frontmatter fields (title, gist, priority, effort, model_tier, "
         "parent, tags, requires_human, milestone, hours, …). All or nothing: "
         "one bad value changes nothing. Cannot write status, the four edge "
         "lists or awaiting -- each has its own tool -- nor provenance, which "

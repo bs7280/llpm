@@ -249,6 +249,14 @@ class TestCreateTicket:
         assert (fm["origin"], fm["created_by"]) == ("agent", "claude-code/2.1.4")
         assert fm["managed_by"] == "llpm"
 
+    def test_gist_lands_and_a_missing_one_hints(self, session, store):
+        created = payload(call(session, "create_ticket", type="task",
+                               title="Wire it", gist="Make the board fast"))
+        assert created["gist"] == "Make the board fast"
+        assert service.read_ticket(store, created["id"])[1]["gist"] == "Make the board fast"
+        bare = payload(call(session, "create_ticket", type="task", title="Bare"))
+        assert "gist=" in bare["hint"]
+
     def test_a_body_does_not_beat_the_intake_policy(self, session, store):
         """An agent-filed ticket lands draft even fully specified -- a planner
         promotes it. The board opts a type in, not the caller."""

@@ -699,6 +699,60 @@ class TestCreateTicket:
         assert "# low | medium | high" in text
 
 
+class TestGist:
+    """One plain sentence a person would say about the ticket."""
+
+    def test_create_writes_it_after_the_title(self, docs_root):
+        store = LocalDirStore(docs_root)
+        result = service.create_ticket(store, "task", "Wire TicketStore cache scope",
+                                       gist="Stop the board showing stale statuses",
+                                       origin="human")
+        text = Path(result["path"]).read_text(encoding="utf-8")
+        assert 'title: "Wire TicketStore cache scope"\ngist: Stop the board' in text
+        assert result["gist"] == "Stop the board showing stale statuses"
+        assert "hint" not in result
+
+    def test_it_reaches_the_frontmatter_on_both_stores(self, store):
+        result = service.create_ticket(store, "task", "T", gist="Fix the thing",
+                                       origin="human")
+        assert created(store, result)["gist"] == "Fix the thing"
+        assert parser.validate_frontmatter(created(store, result)) == []
+
+    def test_a_ticket_without_one_comes_back_with_a_hint(self, store):
+        result = service.create_ticket(store, "task", "Bare", origin="human")
+        assert result["gist"] is None
+        assert f"llpm set {result['id']} gist=" in result["hint"]
+        assert "gist" not in created(store, result)
+
+    def test_a_gist_with_yaml_specials_round_trips(self, store):
+        gist = 'Make "next" skip cards: they are people\'s asks #1'
+        result = service.create_ticket(store, "task", "T", gist=gist, origin="human")
+        assert created(store, result)["gist"] == gist
+
+    def test_a_gist_is_one_line_and_short(self, store):
+        with pytest.raises(service.Invalid):
+            service.create_ticket(store, "task", "T", gist="one\ntwo", origin="human")
+        with pytest.raises(service.Invalid):
+            service.create_ticket(store, "task", "T", gist="x" * 161, origin="human")
+        assert not store.exists("TASK-002")
+
+    def test_blank_is_none(self, store):
+        result = service.create_ticket(store, "task", "T", gist="   ", origin="human")
+        assert "gist" not in created(store, result)
+
+    def test_set_writes_it_and_keeps_it_text(self, store):
+        service.set_fields(store, "TASK-001", {"gist": "42"})
+        assert frontmatter(store, "TASK-001")["gist"] == "42"
+        with pytest.raises(service.Invalid):
+            service.set_fields(store, "TASK-001", {"gist": "x" * 200})
+
+    def test_listings_carry_it(self, store):
+        service.set_fields(store, "TASK-001", {"gist": "Do the plain thing"})
+        assert service.get_ticket(store, "TASK-001")["gist"] == "Do the plain thing"
+        by_id = {t["id"]: t for t in service.list_tickets(store)}
+        assert by_id["TASK-001"]["gist"] == "Do the plain thing"
+
+
 class TestCreateProvenance:
     """FEAT-007: who filed this, resolved by the caller and stamped here."""
 

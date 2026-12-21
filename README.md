@@ -16,6 +16,23 @@ uv run pytest -x -v        # run the test suite
 
 See `llpm help` (or `CLAUDE.md`) for the full command reference.
 
+## Gist: the ticket in one plain sentence
+
+Agent-written titles are hard to read at a glance, and a planning chat that
+only says "TASK-021" leaves you asking what that was. Every ticket can carry a
+`gist`, one plain sentence of at most 160 characters saying what it gets done:
+
+```bash
+llpm create task "Scope MdTreeStore cache to one service call" \
+  --gist "Stop the board showing stale statuses until a restart"
+llpm set TASK-021 gist="Stop the board showing stale statuses until a restart"
+```
+
+`list`, `board`, `backlog` and `next` print the gist in place of the title;
+`show` and `--json` carry both. A ticket created without one gets a `Hint:`
+line back (MCP's `create_ticket` returns it as `hint`), so agents are nudged
+by the tool itself, not by instructions copied into each project's CLAUDE.md.
+
 ## Store configuration
 
 By default LLPM stores tickets on the local filesystem under `./llpm/`. The

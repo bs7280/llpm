@@ -264,6 +264,7 @@ def ticket_dict(
         "id": fm["id"],
         "type": fm["type"],
         "title": fm["title"],
+        "gist": fm.get("gist"),
         "status": fm["status"],
         "effective_status": eff_status,
         "is_blocked": is_blocked,
@@ -320,7 +321,7 @@ def ticket_dict(
 # for. ``body``/``body_html`` are deliberately absent: listings carry no bodies.
 # Pinned against ``ticket_dict`` by a test, so the two can't drift apart.
 TICKET_FIELDS = frozenset({
-    "id", "type", "title", "status", "effective_status", "is_blocked",
+    "id", "type", "title", "gist", "status", "effective_status", "is_blocked",
     "awaiting", "priority", "effort", "model_tier", "parent", "children",
     "blockers", "serves", "waits_on", "after", "tags", "requires_human",
     "milestone", "batch", "resource", "hours", "origin", "created_by",
@@ -805,6 +806,53 @@ def set_status(
 
 _MAX_CREATE_RETRIES = 3
 
+# `gist` is one plain sentence a person would say about the ticket -- what it
+# gets done, in words someone who never read the body understands. The title is
+# often an agent's label for the work, and a planning chat that only says
+# "TASK-021" leaves the reader to ask; the gist is the answer kept on the
+# ticket. One line and short, because it is shown in place of the title.
+GIST_MAX = 160
+
+# The line `create` prints (and MCP returns) for a ticket filed without one.
+# The tool surface is where every filing agent looks, so the nudge lives here
+# rather than in each project's CLAUDE.md.
+GIST_HINT = (
+    "No gist. Add one plain sentence saying what this ticket gets done, the way "
+    "you'd say it to a person: llpm set {id} gist=\"...\""
+)
+
+
+def _clean_gist(value) -> str | None:
+    """Validate a gist: one line, at most ``GIST_MAX`` characters. Blank -> None."""
+    if _is_null(value):
+        return None
+    gist = " ".join(str(value).split())
+    if not gist:
+        return None
+    if "\n" in str(value).strip():
+        raise Invalid("A gist is one line: a single plain sentence.")
+    if len(gist) > GIST_MAX:
+        raise Invalid(
+            f"A gist is at most {GIST_MAX} characters ({len(gist)} given): one "
+            f"plain sentence, not a description."
+        )
+    return gist
+
+
+def _gist_result(result: dict, gist: str | None) -> None:
+    result["gist"] = gist
+    if not gist:
+        result["hint"] = GIST_HINT.format(id=result["id"])
+
+
+def _insert_gist(content: str, gist: str) -> str:
+    """Put ``gist:`` on the line after ``title:``, where a reader looks for it."""
+    line = yaml.safe_dump({"gist": gist}, default_flow_style=False,
+                          allow_unicode=True, width=10**6).strip()
+    out, n = re.subn(r"^(title:.*)$", lambda m: m.group(1) + "\n" + line,
+                     content, count=1, flags=re.MULTILINE)
+    return out if n else _inject_frontmatter(content, {"gist": gist})
+
 
 def _slugify(title: str) -> str:
     """Convert title to UPPER_SNAKE_CASE for filenames."""
@@ -887,6 +935,7 @@ def _render_template(
     *,
     ticket_id: str,
     title: str,
+    gist: str | None = None,
     today: str,
     status: str,
     priority: str,
@@ -909,6 +958,8 @@ def _render_template(
     content = content.replace("__ID__", ticket_id)
     content = content.replace("__TITLE__", title)
     content = content.replace("__DATE__", today)
+    if gist:
+        content = _insert_gist(content, gist)
 
     # Replace status/priority in the template line (preserve comment)
     content = re.sub(
@@ -956,6 +1007,7 @@ def create_ticket(
     ticket_type: str,
     title: str,
     *,
+    gist: str | None = None,
     body: str | None = None,
     parent: str | None = None,
     priority: str | None = None,
@@ -990,13 +1042,20 @@ def create_ticket(
     ``serves``/``parent``/``triage`` say (ruling from Ben+fable 2026-08-01).
     ``llpm orphans`` is the pull-based report that surfaces the gap.
 
-    Returns ``{"id", "type", "title", "status", "path"}`` -- plus ``"ticket"``
-    (the full serialized dict) when ``include_ticket`` is set, which the router
-    answers with and the CLI printer has no use for.
+    ``gist`` is optional so creation never fails for want of one, but a ticket
+    filed without it comes back with ``"hint"`` (``GIST_HINT``), which the CLI
+    prints and MCP returns -- the nudge lives in the tool, not in every
+    project's CLAUDE.md.
+
+    Returns ``{"id", "type", "title", "status", "path"}`` (+ ``"gist"``, and
+    ``"hint"`` when there is none) -- plus ``"ticket"`` (the full serialized
+    dict) when ``include_ticket`` is set, which the router answers with and
+    the CLI printer has no use for.
     """
     title = (title or "").strip()
     if not title:
         raise Invalid("Title is required.")
+    gist = _clean_gist(gist)
 
     if origin not in parser.VALID_ORIGINS:
         raise Invalid(
@@ -1060,7 +1119,7 @@ def create_ticket(
         if parent:
             _tracker_call(tracker.relate, ticket_id, "parent", parent_tid)
         content = _render_template(
-            template_text, ticket_id=ticket_id, title=title, today=stamp, status=status,
+            template_text, ticket_id=ticket_id, title=title, gist=gist, today=stamp, status=status,
             priority=priority or "medium", effort=effort, parent=parent, serves=serve_list,
             tags=tag_list, requires_human=requires_human, body=body, origin=origin,
             created_by=created_by,
@@ -1079,6 +1138,7 @@ def create_ticket(
             ) from e
         result = {"id": ticket_id, "type": ticket_type, "title": title,
                   "status": status, "path": str(ref)}
+        _gist_result(result, gist)
         if include_ticket:
             fm, text = parser.parse_text(content, source=filename)
             result["ticket"] = ticket_dict(store, ref, fm, body=text, children_by_parent={})
@@ -1093,6 +1153,7 @@ def create_ticket(
             template_text,
             ticket_id=ticket_id,
             title=title,
+            gist=gist,
             today=stamp,
             status=status,
             priority=priority or "medium",
@@ -1119,6 +1180,7 @@ def create_ticket(
             "status": status,
             "path": str(ref),
         }
+        _gist_result(result, gist)
         if include_ticket:
             # Serialize what we just wrote rather than reading it back: a
             # brand-new ticket has no children, so the board load `ticket_dict`
@@ -1158,7 +1220,7 @@ FIELD_REDIRECTS = {
 # `set` values arrive as strings from the CLI. Numeric-looking ones become
 # numbers (so `hours=9` stays numeric across edits) except in known text
 # fields -- and a leading zero ("007") is text, not a number.
-_TEXT_FIELDS = {"title", "parent", "branch", "origin_request", "milestone",
+_TEXT_FIELDS = {"title", "gist", "parent", "branch", "origin_request", "milestone",
                 "batch", "resource"}
 _INT_RE = re.compile(r"^-?(?:0|[1-9]\d*)$")
 _FLOAT_RE = re.compile(r"^-?(?:0|[1-9]\d*)\.\d+$")
@@ -1191,6 +1253,9 @@ def _coerce_field(store: TicketStore, field: str, value):
             f"Invalid priority '{value}'. Must be one of: "
             f"{', '.join(sorted(parser.VALID_PRIORITIES))}"
         )
+
+    if field == "gist":
+        return _clean_gist(value)
 
     if field == "effort":
         if _is_null(value):

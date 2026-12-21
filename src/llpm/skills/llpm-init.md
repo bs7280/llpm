@@ -211,7 +211,7 @@ Do not create or modify ticket specs. If a spec is unclear, set the ticket back 
 #### Planner
 1. Review `llpm backlog` for tickets needing specs
 2. Research the codebase; write detailed specs into ticket bodies
-3. Break large tickets down with `llpm create task --parent <ID>`; wire `llpm blocker add`
+3. Break large tickets down with `llpm create task --parent <ID> --gist "..."`; wire `llpm blocker add`
 4. Set tickets to `open` when ready for a worker
 
 #### Grooming / PM
@@ -239,7 +239,7 @@ multi-repo board as soon as it has one ticket.
 ## CLI Quick Reference
 
 ```bash
-llpm create <type> "title" [options]   # new ticket
+llpm create <type> "title" --gist "plain sentence" [options]   # new ticket
 llpm list [--status X] [--type X]      # list tickets (--json for machine-readable)
 llpm board                             # kanban view
 llpm backlog                           # draft/planned tickets
