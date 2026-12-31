@@ -23,6 +23,7 @@ from pathlib import Path
 import yaml
 
 from . import parser, service
+from . import sessions as sessions_mod
 from . import tracker as tracker_mod
 from .service import (
     _as_hours,
@@ -674,6 +675,10 @@ def cmd_show(args) -> None:
     print(f"Tags:      {', '.join(tags) if tags else '-'}")
     location = path.resolve() if isinstance(path, Path) else path
     print(f"File:      {location}")
+    # Agent sessions that touched this ticket, from the agent log index. Nothing
+    # is asked or printed unless AGENTLOG_URL names one (sessions.py).
+    for line in sessions_mod.show_lines([fm["id"], *(fm.get("aliases") or [])]):
+        print(line)
     print()
     print(body)
 

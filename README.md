@@ -242,6 +242,25 @@ SSE and no server-side session. Because nothing survives the request, an HTTP
 caller names `created_by` in the tool arguments, exactly as it does for
 `POST /<board>/tickets`.
 
+## Sessions that touched a ticket (`AGENTLOG_URL`)
+
+With `AGENTLOG_URL` naming an agent log index (agentlog: a search index over agent session
+transcripts), `llpm show <ID>` adds one block above the body: the sessions that created,
+edited or mentioned the ticket, newest first, under its id and every alias.
+
+```
+Sessions:  2 in the agent log, newest first (id, last touched, how, title)
+  db57f88c  2026-12-29  mentioned  Overnight mini jobs and finished tasks
+  1b97dc20  2026-12-29  created,mentioned  Workers on the mini
+```
+
+The id is the start of a session id: `agentlog read db57f88c` opens it. llpm stores none of
+this. It asks `POST $AGENTLOG_URL/api/touched` once per `show`, with a 2 second limit, and
+passes the checkout's root commit so another repo's `TASK-012` is left out. Unset, nothing is
+asked or printed; unreachable, one line says so and the ticket prints as usual. Text view
+only: `--json`, the HTTP API and MCP are unchanged. `AGENTLOG_CA` names a CA bundle if the
+host is privately signed (`SSL_CERT_FILE` works too).
+
 ## TLS trust for the vault store (`kind = "mdtree"`)
 
 The homelab serves `*.home.lab` with a certificate signed by a **mkcert** root

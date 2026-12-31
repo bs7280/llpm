@@ -140,4 +140,5 @@ def _hermetic_provenance(monkeypatch):
     re-patch what they need."""
     monkeypatch.delenv("LLPM_ORIGIN", raising=False)
     monkeypatch.delenv("LLPM_CREATED_BY", raising=False)
+    monkeypatch.delenv("AGENTLOG_URL", raising=False)  # `show` must not call a real agent log index
     monkeypatch.setattr(commands, "_harvest_commits", lambda ticket_id: [])
