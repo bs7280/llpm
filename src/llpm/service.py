@@ -605,7 +605,7 @@ def filter_tickets(
     parent: str | None = None,
     tier: str | None = None,
     fields: list[str] | None = None,
-    stored_status: bool = False,
+    stored_status: str | None = None,
     awaiting: str | None = None,
     older_than: int | None = None,
     today: str | None = None,
@@ -613,9 +613,11 @@ def filter_tickets(
     """Filter and trim an already-loaded board. Pure -- no store access.
 
     ``status`` matches the *effective* status, so ``status=blocked`` finds
-    tickets whose stored status is something else. With ``stored_status`` (what
-    a listing asks for, TASK-022) it matches the stored one too, so a blocked
-    ticket is also listed under what it is stored as. ``awaiting`` and
+    tickets whose stored status is something else, and ``status=open`` never
+    includes a blocked ticket: callers rely on open meaning workable.
+    ``stored_status`` is its own filter on what the ticket is stored as
+    (TASK-022), so ``status=blocked, stored_status=review`` is the review
+    tickets something blocks. ``awaiting`` and
     ``older_than`` are ``check_queue_filters``'s. ``type`` is one ticket type
     or several comma-separated. ``tier`` keeps tickets tagged for that model
     tier and untagged ones, which any tier may take. ``fields`` trims each entry
@@ -624,6 +626,11 @@ def filter_tickets(
     """
     check_fields(fields)
     _check_tier(tier)
+    if stored_status is not None and stored_status not in parser.VALID_STATUSES:
+        raise Invalid(
+            f"Invalid stored status: '{stored_status}'. Must be one of: "
+            f"{', '.join(sorted(parser.VALID_STATUSES))} ('blocked' is derived, never stored)"
+        )
     types = _as_list(type)
     waiting = check_queue_filters(awaiting, older_than)
     cutoff = None
@@ -632,9 +639,9 @@ def filter_tickets(
 
     results = []
     for t in tickets:
-        if status and t["effective_status"] != status and not (
-            stored_status and t["status"] == status
-        ):
+        if status and t["effective_status"] != status:
+            continue
+        if stored_status and t["status"] != stored_status:
             continue
         if waiting and _waits_for(t) not in waiting:
             continue
@@ -666,6 +673,7 @@ def list_tickets(
     awaiting: str | None = None,
     older_than: int | None = None,
     today: str | None = None,
+    stored_status: str | None = None,
 ) -> list[dict]:
     """The listing behind ``llpm list --json`` and ``GET /{repo}/tickets``.
 
@@ -688,7 +696,7 @@ def list_tickets(
         return found
     board = load_board(store, include_archive=include_archive)
     return filter_tickets(board, status=status, type=type, parent=parent, tier=tier,
-                          fields=fields, stored_status=True, awaiting=awaiting,
+                          fields=fields, stored_status=stored_status, awaiting=awaiting,
                           older_than=older_than, today=today)
 
 

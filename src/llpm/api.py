@@ -163,6 +163,7 @@ def make_router(store_for: StoreFor, boards: Boards | None = None) -> APIRouter:
         fields: str | None = None,
         awaiting: str | None = None,
         older_than: int | None = None,
+        stored_status: str | None = None,
     ):
         """The listing. ``ready=true`` is ``llpm list --ready``: the open,
         unblocked tickets, each with ``problems`` and ``after_satisfied``.
@@ -179,6 +180,7 @@ def make_router(store_for: StoreFor, boards: Boards | None = None) -> APIRouter:
                 fields=_split_fields(fields),
                 awaiting=awaiting,
                 older_than=older_than,
+                stored_status=stored_status,
             )
 
     @router.get("/{repo}/next")

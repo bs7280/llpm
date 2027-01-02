@@ -62,8 +62,10 @@ def listed(store, **filters):
     (dict(awaiting="reviewer"), ["TASK-003"]),
     (dict(awaiting="human-answer,reviewer"), ["TASK-003", "TASK-004"]),
     # TASK-004 is blocked, and stored as review.
-    (dict(status="review"), ["TASK-001", "TASK-002", "TASK-003", "TASK-004"]),
+    (dict(status="review"), ["TASK-001", "TASK-002", "TASK-003"]),
+    (dict(stored_status="review"), ["TASK-001", "TASK-002", "TASK-003", "TASK-004"]),
     (dict(status="blocked"), ["TASK-004"]),
+    (dict(status="blocked", stored_status="review"), ["TASK-004"]),
     (dict(parent="feat-020"), ["TASK-001", "TASK-002"]),
     (dict(awaiting="human-verify", older_than=14), ["TASK-002"]),
     (dict(parent="FEAT-020", awaiting="human-verify", type="task", older_than=0),

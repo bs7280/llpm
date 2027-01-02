@@ -508,7 +508,7 @@ def cmd_list(args) -> None:
             type=getattr(args, "type", None),
             parent=getattr(args, "parent", None),
             tier=getattr(args, "tier", None),
-            stored_status=True,
+            stored_status=getattr(args, "stored_status", None),
             awaiting=awaiting,
             older_than=older_than,
             today=_today(),

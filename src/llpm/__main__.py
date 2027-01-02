@@ -62,8 +62,12 @@ def _build_parser():
         ),
         help="List tickets with optional filters",
     )
-    p_list.add_argument("--status", help="Filter by status, effective or stored "
-                                         "(e.g., open, blocked, in-progress)")
+    p_list.add_argument("--status", help="Filter by effective status: 'blocked' is derived "
+                                         "from blockers, and 'open' never includes a blocked "
+                                         "ticket (e.g., open, blocked, in-progress)")
+    p_list.add_argument("--stored-status", dest="stored_status", metavar="STATUS",
+                        help="Filter by the status a ticket is stored as, whatever blocks "
+                             "it (e.g. --status blocked --stored-status review)")
     p_list.add_argument("--awaiting", metavar="VALUE[,VALUE]",
                         help="Only tickets waiting on this: reviewer, push, deploy, "
                              "human-verify, human-answer. A review ticket naming nothing "

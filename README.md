@@ -208,10 +208,10 @@ llpm list --awaiting human-verify --older-than 14   # untouched for more than 14
 - `--awaiting` takes `reviewer`, `push`, `deploy`, `human-verify` or
   `human-answer`; anything else is refused. A ticket in review that names
   nothing counts as waiting on `reviewer`.
-- `--status` matches the derived status or the stored one. `--status blocked`
-  finds the blocked tickets; `--status review` includes those among them that
-  are stored as `review`. `--ready`, `next` and `lint` go by the derived status
-  only.
+- `--status` matches the derived status: `--status blocked` finds the blocked
+  tickets, and `--status open` never includes one. `--stored-status` filters on
+  what a ticket is stored as, whatever blocks it, so `--status blocked
+  --stored-status review` is the review tickets something blocks.
 - `--older-than DAYS` compares the `updated` date: 14 means at least 15 days ago.
 
 The filters combine with each other and with `--type`, `--tier` and `--ready`,
