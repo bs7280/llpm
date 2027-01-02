@@ -33,6 +33,67 @@ llpm set TASK-021 gist="Stop the board showing stale statuses until a restart"
 line back (MCP's `create_ticket` returns it as `hint`), so agents are nudged
 by the tool itself, not by instructions copied into each project's CLAUDE.md.
 
+## Replacing a ticket's body
+
+`create` writes a ticket's first body; this replaces it, on either store:
+
+```bash
+llpm body TASK-012 --file spec.md
+cat spec.md | llpm body TASK-012
+```
+
+The whole body is replaced. The frontmatter is kept and only `updated` moves,
+so the file holds the body alone. An empty input is refused, and a body that is
+already the same writes nothing. The same call is
+`PUT /<board>/tickets/<id>/body` (`{"body": "..."}`) over HTTP and the
+`set_body` tool over MCP.
+
+## A ticket out to a file and back (`export` / `import`)
+
+A worker that has only file tools can still work a ticket: write it out, let
+the worker read and edit the file, read it back.
+
+```bash
+llpm export TASK-012 --to work/ticket.md            # one ticket, one file
+llpm export TASK-012 TASK-014 --to work/            # one <ID>.md each
+llpm export FEAT-003 --children --to work/          # the feature's tickets
+llpm import TASK-012 --from work/ticket.md
+llpm import --from work/                            # every exported ticket in it
+```
+
+The file is the ticket as a `dir` store keeps it (frontmatter and markdown
+body) plus one key, `export_base`, a digest of the body as exported. **Only the
+body comes back.** Edits to the frontmatter are ignored: a status or a field
+changes by a command.
+
+`import` is refused, naming the ticket, if the ticket's body changed in the
+store after the export (or the file lost its `export_base`), and then nothing
+is written, for any file in the folder. `--force` overwrites the store's body
+with an edited file's; a file nobody edited is never written back. An import
+updates the file's `export_base`, so more edits to the same file import too
+without a new export. `export` overwrites the
+files it writes, so import a worker's edits before exporting over them.
+
+**In a script that starts workers**, the script makes every llpm call and the
+worker makes none:
+
+```bash
+set -e
+llpm export "$ID" --to "$WORKDIR/ticket.md"
+llpm status "$ID" in-progress
+run_worker "$WORKDIR"        # told: ticket.md is your spec; add notes under ## Worklog
+if llpm import "$ID" --from "$WORKDIR/ticket.md"; then
+    llpm status "$ID" review
+else
+    echo "$ID changed while the worker ran; its file is kept at $WORKDIR" >&2
+fi
+```
+
+Run these from the board's checkout (or set `LLPM_DOCS_ROOT`). `WORKDIR` can be
+on another machine: copy the file there and back. On the vault store one ticket
+costs one request to export, one to import an unedited file, and two (a read
+and a write) to import an edited one.
+
 ## Store configuration
 
 By default LLPM stores tickets on the local filesystem under `./llpm/`. The
@@ -308,8 +369,8 @@ It needs no optional extra (stdlib + pyyaml), speaks JSON-RPC on stdin/stdout,
 and logs to stderr. The board is whichever one the store resolution above finds,
 so the server is started in the repo it belongs to.
 
-Thirteen tools: `list_tickets`, `get_ticket`, `create_ticket`, `set_status`,
-`set_fields`, and the four edge pairs `blocker_add`/`blocker_rm`,
+Fifteen tools: `list_tickets`, `next_tickets`, `get_ticket`, `create_ticket`,
+`set_status`, `set_fields`, `set_body`, and the four edge pairs `blocker_add`/`blocker_rm`,
 `after_add`/`after_rm`, `waits_add`/`waits_rm`, `serves_add`/`serves_rm`. Each
 answers with what its service function returns, and a rule llpm refuses comes
 back as a tool error carrying llpm's own message rather than a protocol failure.

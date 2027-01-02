@@ -14,6 +14,7 @@ TASK-018 ``create_ticket``/``set_fields``, TASK-019 the four edge pairs. Every
 
 from __future__ import annotations
 
+import hashlib
 import re
 import tomllib
 from datetime import date
@@ -1600,6 +1601,168 @@ def set_fields(
     if include_ticket:
         result["ticket"] = ticket_dict(store, ref, fm, body=body)
     return result
+
+
+# -- Replacing a body (TASK-028) ---------------------------------------------
+
+def _replace_body(
+    store: TicketStore, ref: Path, fm: dict, current: str, new: str, today: str | None
+) -> bool:
+    """Write ``new`` as the body of an already-read ticket. False, and nothing
+    written, when it is the body the ticket already has."""
+    if new == current:
+        return False
+    if not new.strip():
+        raise Invalid(
+            f"The new body for {fm['id']} is empty. Nothing was changed: a body "
+            f"is replaced, never cleared."
+        )
+    fm["updated"] = today or _today()
+    write_ticket(store, ref, fm, new)
+    return True
+
+
+def set_body(
+    store: TicketStore,
+    ticket_id: str,
+    body: str,
+    *,
+    today: str | None = None,
+    include_ticket: bool = False,
+) -> dict:
+    """Replace a ticket's whole body -- ``llpm body``, ``PUT …/{id}/body`` and
+    the MCP ``set_body`` tool.
+
+    The frontmatter is kept; only ``updated`` moves. The body of a mirrored
+    ticket is llpm's (the tracker's description seeds it once), so no tracker is
+    told. One read and one write; an unchanged body is not written.
+
+    Returns ``{"id", "changed"}``, plus ``"ticket"`` when asked.
+    """
+    ref, fm, current = read_ticket(store, ticket_id)
+    changed = _replace_body(store, ref, fm, current, body, today)
+    result = {"id": fm["id"], "changed": changed}
+    if include_ticket:
+        result["ticket"] = ticket_dict(store, ref, fm, body=body)
+    return result
+
+
+# -- One ticket out to a file and back (TASK-029) ----------------------------
+#
+# The file is a ticket as the local-dir store keeps it on disk, plus one
+# frontmatter key: a digest of the body as exported. It travels with the file,
+# so the file can be copied to another machine and still tell an import whether
+# the store's body moved, and whether the file was edited at all.
+
+EXPORT_BASE_KEY = "export_base"
+
+
+def _body_digest(body: str) -> str:
+    return "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def export_tickets(
+    store: TicketStore, ticket_ids: list[str], *, children: bool = False
+) -> list[dict]:
+    """Tickets as file text -- ``llpm export``.
+
+    With ``children``, the tickets whose ``parent`` is one of ``ticket_ids``
+    (archived ones left out, as everywhere children are listed) and not the
+    named tickets themselves. One read per ticket; ``children`` adds one board
+    listing. Every ticket is read before anything is returned, so an unknown id
+    leaves a caller with nothing half-written.
+
+    Returns ``[{"id", "text"}]``.
+    """
+    if not ticket_ids:
+        raise Invalid("Name at least one ticket to export.")
+    found = [read_ticket(store, ticket_id) for ticket_id in ticket_ids]
+
+    if children:
+        wanted = {str(fm["id"]).upper() for _ref, fm, _body in found}
+        index = children_index(parser.load_all_tickets(store, include_archive=False))
+        below = sorted({str(c) for parent in wanted for c in index.get(parent, [])})
+        if not below:
+            raise Invalid(f"No child tickets below {', '.join(sorted(wanted))}.")
+        found = [read_ticket(store, child) for child in below]
+
+    out: dict[str, str] = {}
+    for _ref, fm, body in found:
+        exported = {k: v for k, v in fm.items() if k != EXPORT_BASE_KEY}
+        exported[EXPORT_BASE_KEY] = _body_digest(body)
+        out[str(fm["id"])] = parser.serialize_document(exported, body)
+    return [{"id": ticket_id, "text": text} for ticket_id, text in out.items()]
+
+
+def import_tickets(
+    store: TicketStore,
+    files: list[tuple[str, str]],
+    *,
+    force: bool = False,
+    today: str | None = None,
+) -> list[dict]:
+    """Put exported files' bodies back on their tickets -- ``llpm import``.
+
+    ``files`` is ``[(ticket_id, file_text)]``. Only the body is read back: the
+    file's frontmatter is never applied. Its ``id`` must match the ticket, so a
+    wrong file can't overwrite one, and ``export_base`` says what the body was
+    at export:
+
+    - store's body differs from that, or the file has no ``export_base``:
+      ``Conflict``, unless ``force``.
+    - the file was not edited: never written, even with ``force`` -- it holds
+      nothing of the writer's, and writing it would undo the store's change.
+
+    Every file is checked before any is written. One read per ticket, plus one
+    write per changed body. The stores have no write precondition, so a change
+    landing between that read and write is still last-writer-wins.
+
+    Returns ``[{"id", "changed", "export_base"}]``, in the order of ``files``.
+    """
+    checked = []
+    refused: list[str] = []
+    for ticket_id, text in files:
+        try:
+            file_fm, new = parser.parse_text(text, source=f"the file for {ticket_id}")
+        except (ValueError, yaml.YAMLError) as e:
+            raise Invalid(f"Could not read the file for {ticket_id}: {e}") from e
+        ref, fm, current = read_ticket(store, ticket_id)
+        if str(file_fm.get("id", "")).upper() != str(fm["id"]).upper():
+            raise Invalid(
+                f"The file for {fm['id']} says it is '{file_fm.get('id')}'. "
+                f"Nothing was written."
+            )
+
+        base = file_fm.get(EXPORT_BASE_KEY)
+        write = new != current
+        if write and base != _body_digest(current):
+            if not force:
+                refused.append(str(fm["id"]))
+            elif base == _body_digest(new):
+                write = False  # unedited: forcing it would only revert the store
+        if write and not new.strip():
+            raise Invalid(
+                f"The file for {fm['id']} has an empty body. Nothing was written."
+            )
+        checked.append((ref, fm, current, new if write else current))
+
+    if refused:
+        raise Conflict(
+            f"Nothing was written. The body of {', '.join(refused)} changed in the "
+            f"store since the export (or the file has no '{EXPORT_BASE_KEY}', so "
+            f"that can't be told). Export again and redo the edit, or pass --force "
+            f"to overwrite the store's body with an edited file's."
+        )
+
+    # `export_base` in the answer is the digest of the body the ticket has now,
+    # so the caller can stamp it into the file: the file then counts as a fresh
+    # export, and a second round of edits imports without exporting again.
+    return [
+        {"id": fm["id"],
+         "changed": _replace_body(store, ref, fm, current, new, today),
+         EXPORT_BASE_KEY: _body_digest(new)}
+        for ref, fm, current, new in checked
+    ]
 
 
 # -- Edges (TASK-019) --------------------------------------------------------

@@ -59,7 +59,7 @@ SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 # before it starts calling tools, in the shape the rest of llpm states it.
 INSTRUCTIONS = """\
 Tickets are markdown notes with YAML frontmatter on one board. These tools own \
-the frontmatter; the prose body is edited in the note itself.
+the frontmatter, and set_body replaces the whole prose body.
 
 Status is derived at read time: 'blocked' is never stored, it is what an \
 unresolved blocker or waits_on target makes a ticket look like, so filter on \
@@ -312,6 +312,10 @@ def _tool_set_fields(session: "Session", args: dict):
     return service.set_fields(session.store, _required(args, "id"), fields)
 
 
+def _tool_set_body(session: "Session", args: dict):
+    return service.set_body(session.store, _required(args, "id"), _required(args, "body"))
+
+
 def _edge(fn, target_arg: str):
     """The four edge pairs are one shape: subject ticket, one target."""
     def run(session: "Session", args: dict):
@@ -474,6 +478,18 @@ TOOLS: tuple[Tool, ...] = (
                                    '"effort": "small"}. null clears a field.'},
         ),
         _tool_set_fields,
+    ),
+    Tool(
+        "set_body",
+        "Replace a ticket's whole markdown body. This is not an append or a "
+        "patch: read the ticket with get_ticket, change the text, and send all "
+        "of it back. The frontmatter is kept.",
+        _schema(
+            ["id", "body"],
+            id=_ID_ARG,
+            body={"type": "string", "description": "The new markdown body, complete."},
+        ),
+        _tool_set_body,
     ),
     Tool(
         "blocker_add",
