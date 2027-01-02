@@ -958,6 +958,30 @@ def _merge_commits(existing: list[str], new_shas: list[str]) -> list[str]:
     return merged
 
 
+def _check_status(status: str, awaiting: str | None) -> None:
+    """The values ``set_status`` accepts, checkable before any ticket is read."""
+    if status not in parser.VALID_STATUSES:
+        raise Invalid(
+            f"Invalid status: '{status}'. Must be one of: "
+            f"{', '.join(sorted(parser.VALID_STATUSES))}"
+        )
+
+    # awaiting: -- review-queue discriminator (FEAT-012). Only meaningful
+    # alongside a transition INTO review -- error loudly otherwise rather
+    # than silently accepting a value that would have no effect.
+    if awaiting is not None:
+        if status != "review":
+            raise Invalid(
+                f"--awaiting is only valid when the target status is "
+                f"'review' (got '{status}')."
+            )
+        if awaiting not in parser.VALID_AWAITING:
+            raise Invalid(
+                f"Invalid awaiting '{awaiting}'. Must be one of: "
+                f"{', '.join(sorted(parser.VALID_AWAITING))}"
+            )
+
+
 def set_status(
     store: TicketStore,
     ticket_id: str,
@@ -994,26 +1018,7 @@ def set_status(
     ``awaiting`` value llpm's rules reject, with the message text the CLI has
     always printed.
     """
-    if status not in parser.VALID_STATUSES:
-        raise Invalid(
-            f"Invalid status: '{status}'. Must be one of: "
-            f"{', '.join(sorted(parser.VALID_STATUSES))}"
-        )
-
-    # awaiting: -- review-queue discriminator (FEAT-012). Only meaningful
-    # alongside a transition INTO review -- error loudly otherwise rather
-    # than silently accepting a value that would have no effect.
-    if awaiting is not None:
-        if status != "review":
-            raise Invalid(
-                f"--awaiting is only valid when the target status is "
-                f"'review' (got '{status}')."
-            )
-        if awaiting not in parser.VALID_AWAITING:
-            raise Invalid(
-                f"Invalid awaiting '{awaiting}'. Must be one of: "
-                f"{', '.join(sorted(parser.VALID_AWAITING))}"
-            )
+    _check_status(status, awaiting)
 
     ref, fm, body = read_ticket(store, ticket_id)
     previous_status = fm["status"]
@@ -1623,6 +1628,186 @@ def set_fields(
     if include_ticket:
         result["ticket"] = ticket_dict(store, ref, fm, body=body)
     return result
+
+
+# -- Several tickets in one call (TASK-030) ----------------------------------
+
+class _HeldWrites:
+    """A store whose writes wait for ``flush``, so the one-ticket functions can
+    run over many tickets: one that refuses leaves nothing written, and the
+    store gets them all in one ``write_many``. Reads are kept, so a ticket
+    checked first and changed afterwards is still read once."""
+
+    def __init__(self, store: TicketStore) -> None:
+        self._store = store
+        self._reads: dict[str, tuple | None] = {}
+        self._exists: dict[str, bool] = {}
+        self._held: list[tuple[Path, dict, str]] = []
+
+    def __getattr__(self, name: str):
+        return getattr(self._store, name)
+
+    def read(self, ticket_id: str):
+        key = ticket_id.upper()
+        if key not in self._reads:
+            try:
+                self._reads[key] = self._store.read(ticket_id)
+            except (ValueError, yaml.YAMLError) as e:
+                raise Invalid(f"Could not read ticket '{ticket_id}': {e}") from e
+        found = self._reads[key]
+        if found is None:
+            return None
+        ref, fm, body = found
+        return ref, dict(fm), body  # the callers edit the frontmatter in place
+
+    def exists(self, ticket_id: str) -> bool:
+        # One `parent=` value is checked once, not once per ticket.
+        if ticket_id not in self._exists:
+            self._exists[ticket_id] = self._store.exists(ticket_id)
+        return self._exists[ticket_id]
+
+    def write(self, ref: Path, fm: dict, body: str) -> None:
+        self._held.append((ref, fm, body))
+
+    def flush(self) -> None:
+        held, self._held = self._held, []
+        if not held:
+            return
+        write_many = getattr(self._store, "write_many", None)
+        if write_many is not None:
+            write_many(held)
+        else:
+            for ref, fm, body in held:
+                self._store.write(ref, fm, body)
+
+
+def set_status_many(
+    store: TicketStore,
+    ticket_ids: list[str],
+    status: str,
+    *,
+    awaiting: str | None = None,
+    commits: dict[str, list[str]] | None = None,
+    today: str | None = None,
+    note: str | None = None,
+) -> list[dict]:
+    """``set_status`` over several tickets with one store write.
+
+    ``commits`` maps a requested id to the SHAs to record on that ticket. Every
+    id and value is checked before anything is written or any tracker is told.
+    A tracker takes one call per ticket, so one that refuses partway has already
+    moved the earlier ones: those are written and the error names them.
+
+    Returns ``set_status``'s answers, one per distinct ticket.
+    """
+    _check_status(status, awaiting)
+    held = _HeldWrites(store)
+
+    wanted: dict[str, list[str]] = {}  # ticket id -> its commits
+    for ticket_id in ticket_ids:
+        _ref, fm, _body = read_ticket(held, ticket_id)
+        tracker = _owning_tracker(held, fm, "its status")
+        if tracker is not None:
+            _tracker_call(tracker.to_tracker_status, status, awaiting)
+        elif note is not None:
+            raise Invalid(
+                f"--note is only valid on a ticket mirrored from an outside tracker, "
+                f"and {fm['id']} is not one."
+            )
+        wanted.setdefault(str(fm["id"]), []).extend((commits or {}).get(ticket_id, []))
+
+    results: list[dict] = []
+    for ticket_id, shas in wanted.items():
+        try:
+            results.append(set_status(
+                held, ticket_id, status, awaiting=awaiting, commits=shas,
+                today=today, note=note,
+            ))
+        except TrackerRefused as e:
+            if not results:
+                raise
+            held.flush()
+            done = ", ".join(r["id"] for r in results)
+            raise TrackerRefused(
+                f"{ticket_id}: {e.__cause__}. The tracker had already accepted {done}, "
+                f"so those were changed; {ticket_id} and any after it were not."
+            ) from e
+    held.flush()
+    return results
+
+
+def set_fields_many(
+    store: TicketStore,
+    ticket_ids: list[str],
+    fields: dict,
+    *,
+    today: str | None = None,
+) -> list[dict]:
+    """``set_fields`` with the same values over several tickets, one store
+    write. One unknown id or refused value changes nothing."""
+    held = _HeldWrites(store)
+    results: dict[str, dict] = {}
+    for ticket_id in ticket_ids:
+        _ref, fm, _body = read_ticket(held, ticket_id)
+        if str(fm["id"]) not in results:
+            results[str(fm["id"])] = set_fields(held, str(fm["id"]), fields, today=today)
+
+    # A title that carries a handle would give it to every ticket named.
+    tracker = tracker_of(store)
+    if len(results) > 1 and "title" in fields and tracker is not None:
+        aliases = tracker.aliases_for(str(fields["title"]))
+        if aliases:
+            raise Conflict(
+                f"That title would give {', '.join(results)} the same handle, "
+                f"'{aliases[0]}'. Nothing was changed."
+            )
+    held.flush()
+    return list(results.values())
+
+
+def archive_many(store: TicketStore, ticket_ids: list[str]) -> list[dict]:
+    """Archive several tickets. All are checked, from one board load, before
+    the first is moved. The store moves one ticket at a time.
+
+    Returns ``[{"id", "name"}]``; ``name`` is the ticket's file or note name.
+    """
+    _begin_read_scope(store)
+    board: dict[str, tuple[Path, dict]] = {}
+    for ref, fm in parser.load_all_tickets(store, include_archive=True):
+        key = str(fm.get("id", "")).upper()
+        if key not in board or "archive" not in ref.parts:
+            board[key] = (ref, fm)
+
+    wanted: dict[str, Path] = {}
+    for ticket_id in ticket_ids:
+        hit = board.get(ticket_id.upper())
+        if hit is None:  # an alias, an unknown id or an unreadable ticket
+            try:
+                ref, fm, _body = read_ticket(store, ticket_id)
+            except (ValueError, yaml.YAMLError) as e:
+                raise Invalid(f"Could not read ticket '{ticket_id}': {e}") from e
+        else:
+            ref, fm = hit
+        if "archive" in ref.parts:
+            raise Invalid(f"{fm['id']} is already archived. Nothing was archived.")
+        if fm.get("status") not in parser.RESOLVED_STATUSES:
+            raise Invalid(
+                f"{fm['id']} is '{fm.get('status')}'. Only complete or closed tickets "
+                f"can be archived. Nothing was archived."
+            )
+        wanted[str(fm["id"])] = ref
+
+    done: list[dict] = []
+    for ticket_id, ref in wanted.items():
+        try:
+            store.archive(ref)
+        except Exception as e:
+            before = ", ".join(d["id"] for d in done) or "none"
+            raise ServiceError(
+                f"Archiving {ticket_id} failed: {e}. Already archived: {before}."
+            ) from e
+        done.append({"id": ticket_id, "name": ref.name})
+    return done
 
 
 # -- Replacing a body (TASK-028) ---------------------------------------------

@@ -202,7 +202,8 @@ def _build_parser():
         ),
         help="Change ticket status",
     )
-    p_status.add_argument("ticket_id", help="Ticket ID")
+    p_status.add_argument("ticket_id", nargs="+",
+                          help="Ticket ID (several: all checked first, written together)")
     p_status.add_argument(
         "new_status",
         choices=VALID_STATUSES_FOR_SET,
@@ -320,7 +321,9 @@ def _build_parser():
         help="Set frontmatter fields (field=value syntax)",
     )
     p_set.add_argument("ticket_id", help="Ticket ID")
-    p_set.add_argument("assignments", nargs="+", help="Field assignments (e.g., priority=high effort=large)")
+    p_set.add_argument("assignments", nargs="+",
+                       help="More ticket IDs, if any, then field assignments "
+                            "(e.g., priority=high effort=large)")
 
     # -- body --
     p_body = subparsers.add_parser(
@@ -481,7 +484,7 @@ def _build_parser():
         ),
         help="Archive completed/closed tickets",
     )
-    p_archive.add_argument("ticket_id", nargs="?", help="Ticket ID to archive (or use --all)")
+    p_archive.add_argument("ticket_id", nargs="*", help="Ticket ID(s) to archive (or use --all)")
     p_archive.add_argument("--all", action="store_true", help="Archive all closed/complete tickets")
     p_archive.add_argument("--yes", "-y", action="store_true", help="Skip confirmation prompt")
 

@@ -48,6 +48,31 @@ already the same writes nothing. The same call is
 `PUT /<board>/tickets/<id>/body` (`{"body": "..."}`) over HTTP and the
 `set_body` tool over MCP.
 
+## Several tickets in one call
+
+`status`, `set` and `archive` take several ids:
+
+```bash
+llpm set TASK-001 TASK-002 TASK-003 tags=aged     # ids, then field=value
+llpm status TASK-001 TASK-002 TASK-003 complete   # ids, then the status
+llpm status TASK-001 TASK-002 review --awaiting human-verify
+llpm archive TASK-001 TASK-002 TASK-003
+```
+
+Every id and value is checked before anything is written: one unknown id or bad
+value changes nothing, and the error names it. With options, write them after
+the status.
+
+On a vault board `set` and `status` still read each ticket, then write them all
+in one `POST /api/v1/notes:batch`, which is one vault commit (up to 500
+tickets a batch). A vault without that route gets one write per ticket.
+`archive` moves one ticket at a time, because the vault has no batch move; each
+move takes the vault a few seconds, so archiving many is still slow.
+
+A check cannot cover a failure during the writing itself (the vault dropping
+out, or an outside tracker refusing the third card of five). The error then
+says what was already changed.
+
 ## A ticket out to a file and back (`export` / `import`)
 
 A worker that has only file tools can still work a ticket: write it out, let
