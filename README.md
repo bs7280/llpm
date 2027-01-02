@@ -179,13 +179,18 @@ ticket also carries
   `no-effort`, `no-tier`, `requires-human`, `undeclared-field`), `[]` when nothing. `open-children`
   means unfinished tickets sit below it (an epic, a feature split into tasks),
   so the work is those;
-- `after_satisfied`: whether everything it should come `after` is finished.
+- `after_satisfied`: whether everything it should come `after` is finished;
+- `top_parent` and `top_parent_priority`: the top of its parent chain (usually
+  its epic) and that ticket's priority; both `null` for a ticket with no parent.
 
 `llpm next` is one ordering over that list, for convenience. It leaves out the
 tickets with a problem the board holds back, and sorts the rest by priority,
-then `after`, then id. Every input to that order is something a planner set on
-the tickets. Nothing requires `next`: a caller that wants to decide for itself
-reads `llpm list --ready --json`.
+then the priority of the top parent, then `after`, then id. So a planner sets
+what matters once, on the epic: between two `medium` tickets, the one under the
+`high` epic comes first. A ticket with no parent uses its own priority there.
+Every input to that order is something a planner set on the tickets. Nothing
+requires `next`: a caller that wants to decide for itself reads
+`llpm list --ready --json`.
 
 ```bash
 llpm list --ready --json               # the facts, to choose from

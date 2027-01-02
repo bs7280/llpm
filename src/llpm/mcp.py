@@ -331,8 +331,9 @@ TOOLS: tuple[Tool, ...] = (
         "Bodies are never included; pass `fields` to trim each entry to the "
         "keys you need. `ready` lists what could be worked on now (open, "
         "nothing blocking it, not a person's card), each with `problems` (why "
-        "it may not suit a worker, [] when nothing) and `after_satisfied`, so "
-        "you can choose for yourself.",
+        "it may not suit a worker, [] when nothing), `after_satisfied`, and "
+        "`top_parent` with `top_parent_priority` (the top of its parent chain, "
+        "usually its epic; null without a parent), so you can choose for yourself.",
         _schema(
             [],
             status={"type": "string",
@@ -360,7 +361,9 @@ TOOLS: tuple[Tool, ...] = (
         "One ordering over the ready tickets, as a convenience: what "
         "list_tickets(ready=true) lists, less the tickets with a problem this "
         "board holds back (by default: no acceptance criteria, neither model nor model_tier, "
-        "or requires_human). Ordered priority high->low, then an 'after' "
+        "or requires_human). Ordered priority high->low, then the priority of "
+        "the top of its parent chain (its epic; its own when it has no parent), "
+        "then an 'after' "
         "tie-break (targets all complete/closed first), then ID -- all of it "
         "set on the tickets by planners. To decide for yourself, use "
         "list_tickets(ready=true). This SELECTS ONLY -- it "

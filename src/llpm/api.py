@@ -174,7 +174,8 @@ def make_router(store_for: StoreFor, boards: Boards | None = None) -> APIRouter:
         stored_status: str | None = None,
     ):
         """The listing. ``ready=true`` is ``llpm list --ready``: the open,
-        unblocked tickets, each with ``problems`` and ``after_satisfied``.
+        unblocked tickets, each with ``problems``, ``after_satisfied``,
+        ``top_parent`` and ``top_parent_priority``.
         ``status``, ``awaiting`` and ``older_than`` are ``llpm list``'s."""
         with _mapped():
             return service.list_tickets(

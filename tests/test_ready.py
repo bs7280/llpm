@@ -112,7 +112,7 @@ class TestReadyIsTheFacts:
         assert sorted(ids(ready(store, type="task,feature"))) == sorted([task, feat, untagged])
         assert sorted(ids(ready(store, tier="light"))) == sorted([task, untagged])
 
-    def test_fields_may_name_the_two_extra_ones_only_when_ready(self, store):
+    def test_fields_may_name_the_extra_ones_only_when_ready(self, store):
         ticket_id = add(store, "One")
         assert ready(store, fields=["id", "problems"]) == \
             [{"id": ticket_id, "problems": ["no-effort"]}]
@@ -165,7 +165,9 @@ class TestNextIsOneOrderingOverIt:
         for type in (None, "task", "task,feature"):
             expected = sorted(
                 (t for t in ready(board, type=type) if not held & set(t["problems"])),
-                key=lambda t: (rank[t["priority"]], not t["after_satisfied"], t["id"]),
+                key=lambda t: (rank[t["priority"]],
+                               rank[t["top_parent_priority"] or t["priority"]],
+                               not t["after_satisfied"], t["id"]),
             )
             assert ids(service.next_tickets(board, type=type, limit=99)) == ids(expected)
 
@@ -179,6 +181,81 @@ class TestNextIsOneOrderingOverIt:
         store.local_config.write_text('[dispatch]\nhold_back = ["no-efort"]\n')
         with pytest.raises(service.Invalid, match="no-efort.*Known reasons: open-children, no-ac, no-effort"):
             service.next_tickets(store)
+
+
+class TestTheTopParentBreaksTies:
+    """TASK-034: a planner sets importance once, on the epic."""
+
+    @staticmethod
+    def epic(store, title, priority):
+        return add(store, title, type="epic", priority=priority)
+
+    def next(self, store):
+        return ids(service.next_tickets(store, type="task", limit=99))
+
+    def test_the_later_ticket_under_the_more_important_epic_comes_first(self, store):
+        # Drone Strike's board: every task medium, the epics set on purpose.
+        bots, towns = self.epic(store, "Bots", "low"), self.epic(store, "Towns", "low")
+        area, launch = self.epic(store, "Area 52", "medium"), self.epic(store, "Launch", "high")
+        bot_task = add(store, "A bot", parent=bots)
+        town_task = add(store, "A town", parent=towns)
+        area_task = add(store, "A base", parent=area)
+        launch_task = add(store, "Ship it", parent=launch)
+        assert self.next(store) == [launch_task, area_task, bot_task, town_task]
+
+    def test_the_tickets_own_priority_still_comes_first(self, store):
+        low, high = self.epic(store, "Someday", "low"), self.epic(store, "Now", "high")
+        urgent = add(store, "Urgent", priority="high", parent=low)
+        routine = add(store, "Routine", parent=high)
+        assert self.next(store) == [urgent, routine]
+
+    def test_a_ticket_with_no_parent_uses_its_own_priority(self, store):
+        low, high = self.epic(store, "Someday", "low"), self.epic(store, "Now", "high")
+        under_low = add(store, "Under low", parent=low)
+        alone = add(store, "Alone")
+        under_high = add(store, "Under high", parent=high)
+        assert self.next(store) == [under_high, alone, under_low]
+
+    def test_it_comes_before_after(self, store):
+        low, high = self.epic(store, "Someday", "low"), self.epic(store, "Now", "high")
+        other = add(store, "Other", parent=low)
+        first = add(store, "First", parent=high)
+        second = add(store, "Second", parent=high)
+        service.after_add(store, first, second)  # `first` should follow `second`
+        assert self.next(store) == [second, first, other]
+
+    def test_the_top_of_the_chain_counts_and_nothing_between(self, store):
+        low, high = self.epic(store, "Someday", "low"), self.epic(store, "Now", "high")
+        loud = add(store, "Loud feature", type="feature", priority="high", parent=low)
+        quiet = add(store, "Quiet feature", type="feature", priority="low", parent=high)
+        under_loud = add(store, "Under loud", parent=loud)
+        under_quiet = add(store, "Under quiet", parent=quiet)
+        assert self.next(store) == [under_quiet, under_loud]
+        tops = {t["id"]: (t["top_parent"], t["top_parent_priority"]) for t in ready(store)}
+        assert tops[under_quiet] == (high, "high") and tops[quiet] == (high, "high")
+        assert tops[high] == (None, None)
+
+    def test_a_feature_with_nothing_above_it_is_the_top(self, store):
+        feat = add(store, "Feature", type="feature", priority="high")
+        task = add(store, "Part", parent=feat)
+        assert ready(store, type="task", fields=["id", "top_parent", "top_parent_priority"]) == [
+            {"id": task, "top_parent": feat, "top_parent_priority": "high"}]
+
+    def test_the_chain_ends_at_the_edge_of_the_board_and_where_a_loop_closes(self):
+        board = {
+            "A": {"id": "A", "parent": "B"},
+            "B": {"id": "B", "parent": "GONE"},   # archived: not on the board
+            "X": {"id": "X", "parent": "Y"},
+            "Y": {"id": "Y", "parent": "X"},
+        }
+        assert service._top_parent(board["A"], board)["id"] == "B"
+        assert service._top_parent(board["B"], board) is None
+        assert service._top_parent(board["X"], board)["id"] == "Y"
+
+    def test_a_board_cannot_declare_a_field_by_either_name(self, store):
+        store.local_config.write_text('[fields]\ntop_parent = "text"\n')
+        with pytest.raises(service.Invalid, match="top_parent: llpm uses that name"):
+            ready(store)
 
 
 class TestTheBoardNamesItsHeading:
@@ -263,6 +340,16 @@ class TestCli:
         data = json.loads(cli(commands.cmd_list, ready=True, json=True))
         assert [(t["problems"], t["after_satisfied"]) for t in data] == \
             [(["no-effort"], True), ([], False)]
+        assert [(t["top_parent"], t["top_parent_priority"]) for t in data] == [(None, None)] * 2
+
+    def test_list_ready_names_a_top_parent_of_another_priority(self, store, cli):
+        epic = add(store, "Launch", type="epic", priority="high")
+        same = add(store, "Also high", type="epic", priority="medium")
+        add(store, "Ship it", effort="small", parent=epic)
+        add(store, "Polish", effort="small", parent=same)
+        out = cli(commands.cmd_list, ready=True, type="task")
+        assert f"Ship it [standard]  (under {epic}: high)" in out
+        assert "Polish [standard]\n" in out
 
     def test_next_type(self, store, cli):
         add(store, "F", type="feature", body="## Verification\n\nrun it\n", priority="high")
@@ -320,6 +407,7 @@ class TestApiAndMcp:
         client = TestClient(api.make_app(lambda repo: store))
         listed = client.get("/demo/tickets?ready=true").json()
         assert ids(listed) == [feat, task] and listed[1]["problems"] == ["no-effort"]
+        assert (listed[1]["top_parent"], listed[1]["top_parent_priority"]) == (None, None)
         assert ids(client.get("/demo/tickets?ready=true&type=task").json()) == [task]
         assert "problems" not in client.get("/demo/tickets").json()[0]
         assert ids(client.get("/demo/next?type=task&limit=9").json()) == [task]
@@ -338,4 +426,5 @@ class TestApiAndMcp:
         listed = call("list_tickets", ready=True, type="task")
         assert ids(listed) == [task]
         assert (listed[0]["problems"], listed[0]["after_satisfied"]) == (["no-effort"], True)
+        assert listed[0]["top_parent"] is None
         assert ids(call("next_tickets", type="task", limit=9)) == [task]

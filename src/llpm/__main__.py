@@ -57,8 +57,10 @@ def _build_parser():
             "than that: stored status 'open', no unresolved blocker or wait, not a "
             "person's card from an outside tracker. Nothing else takes a ticket off "
             "it; with --json each ticket also carries 'problems' (what 'llpm lint' "
-            "says about it) and 'after_satisfied', so a caller can choose its own "
-            "order. 'llpm next' is one ordering over the same list."
+            "says about it), 'after_satisfied', and 'top_parent' with "
+            "'top_parent_priority' (the top of its parent chain, usually its epic), "
+            "so a caller can choose its own order. 'llpm next' is one ordering over "
+            "the same list."
         ),
         help="List tickets with optional filters",
     )
@@ -642,7 +644,9 @@ def _build_parser():
             "criteria, neither 'model' nor 'model_tier', or 'requires_human'; a missing 'effort' is "
             "only reported, by 'llpm lint'). "
             "Order is "
-            "deterministic -- priority high->low, then an 'after:' tie-break (a "
+            "deterministic -- priority high->low, then the priority of the top of "
+            "its parent chain (its epic; a ticket with no parent uses its own), "
+            "then an 'after:' tie-break (a "
             "ticket whose 'after' targets are all complete/closed comes first), then "
             "ID -- so the same board always answers the same way. Every input to "
             "that order is something a planner set on the tickets; llpm adds no "
