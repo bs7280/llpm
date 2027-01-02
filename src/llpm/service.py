@@ -1361,6 +1361,50 @@ def set_fields(
     return result
 
 
+# -- Replacing a body (TASK-028) ---------------------------------------------
+
+def _replace_body(
+    store: TicketStore, ref: Path, fm: dict, current: str, new: str, today: str | None
+) -> bool:
+    """Write ``new`` as the body of an already-read ticket. False, and nothing
+    written, when it is the body the ticket already has."""
+    if new == current:
+        return False
+    if not new.strip():
+        raise Invalid(
+            f"The new body for {fm['id']} is empty. Nothing was changed: a body "
+            f"is replaced, never cleared."
+        )
+    fm["updated"] = today or _today()
+    write_ticket(store, ref, fm, new)
+    return True
+
+
+def set_body(
+    store: TicketStore,
+    ticket_id: str,
+    body: str,
+    *,
+    today: str | None = None,
+    include_ticket: bool = False,
+) -> dict:
+    """Replace a ticket's whole body -- ``llpm body``, ``PUT …/{id}/body`` and
+    the MCP ``set_body`` tool.
+
+    The frontmatter is kept; only ``updated`` moves. The body of a mirrored
+    ticket is llpm's (the tracker's description seeds it once), so no tracker is
+    told. One read and one write; an unchanged body is not written.
+
+    Returns ``{"id", "changed"}``, plus ``"ticket"`` when asked.
+    """
+    ref, fm, current = read_ticket(store, ticket_id)
+    changed = _replace_body(store, ref, fm, current, body, today)
+    result = {"id": fm["id"], "changed": changed}
+    if include_ticket:
+        result["ticket"] = ticket_dict(store, ref, fm, body=body)
+    return result
+
+
 # -- Edges (TASK-019) --------------------------------------------------------
 #
 # Four pairs over one shape: read the ticket, validate the target, append to (or

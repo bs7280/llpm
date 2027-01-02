@@ -66,6 +66,12 @@ class TicketCreate(BaseModel):
     triage: bool = False
 
 
+class BodyReplace(BaseModel):
+    """Body of ``PUT /{repo}/tickets/{id}/body``: the ticket's new markdown."""
+
+    body: str
+
+
 class TicketRef(BaseModel):
     """``{"id": "FEAT-002"}`` -- the body of the intra-board edge endpoints."""
 
@@ -231,6 +237,15 @@ def make_router(store_for: StoreFor, boards: Boards | None = None) -> APIRouter:
                 awaiting=change.awaiting,
                 commits=change.commits,
                 include_ticket=True,
+            )
+        return result["ticket"]
+
+    @router.put("/{repo}/tickets/{ticket_id}/body")
+    def put_body(repo: str, ticket_id: str, new: BodyReplace):
+        """Replace the body; answer with the ticket as ``GET`` would render it."""
+        with _mapped():
+            result = service.set_body(
+                store_for(repo), ticket_id, new.body, include_ticket=True
             )
         return result["ticket"]
 

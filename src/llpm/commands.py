@@ -882,6 +882,29 @@ def cmd_set(args) -> None:
               f"(was {change['previous']})")
 
 
+def cmd_body(args) -> None:
+    """Replace a ticket's body from ``--file`` or stdin (TASK-028). The same
+    input rules as ``create --body-file``; the rest is ``service.set_body``."""
+    store, docs_root = _resolve_store_and_root(args)
+
+    try:
+        body = _read_body(args)
+    except (OSError, UnicodeDecodeError) as e:
+        print(f"Error: Could not read the body file: {e}", file=sys.stderr)
+        raise SystemExit(1) from e
+    if body is None:
+        print("Error: No body given. Pass --file PATH, or pipe it on stdin.", file=sys.stderr)
+        raise SystemExit(1)
+
+    with _cli_errors():
+        result = service.set_body(store, args.ticket_id, body, today=_today())
+
+    if result["changed"]:
+        print(f"{result['id']}: body replaced")
+    else:
+        print(f"{result['id']}: body unchanged")
+
+
 def cmd_serves_add(args) -> None:
     store, docs_root = _resolve_store_and_root(args)
     goal_stem = args.goal_stem.strip()

@@ -33,6 +33,21 @@ llpm set TASK-021 gist="Stop the board showing stale statuses until a restart"
 line back (MCP's `create_ticket` returns it as `hint`), so agents are nudged
 by the tool itself, not by instructions copied into each project's CLAUDE.md.
 
+## Replacing a ticket's body
+
+`create` writes a ticket's first body; this replaces it, on either store:
+
+```bash
+llpm body TASK-012 --file spec.md
+cat spec.md | llpm body TASK-012
+```
+
+The whole body is replaced. The frontmatter is kept and only `updated` moves,
+so the file holds the body alone. An empty input is refused, and a body that is
+already the same writes nothing. The same call is
+`PUT /<board>/tickets/<id>/body` (`{"body": "..."}`) over HTTP and the
+`set_body` tool over MCP.
+
 ## Store configuration
 
 By default LLPM stores tickets on the local filesystem under `./llpm/`. The
@@ -222,8 +237,8 @@ It needs no optional extra (stdlib + pyyaml), speaks JSON-RPC on stdin/stdout,
 and logs to stderr. The board is whichever one the store resolution above finds,
 so the server is started in the repo it belongs to.
 
-Thirteen tools: `list_tickets`, `get_ticket`, `create_ticket`, `set_status`,
-`set_fields`, and the four edge pairs `blocker_add`/`blocker_rm`,
+Fifteen tools: `list_tickets`, `next_tickets`, `get_ticket`, `create_ticket`,
+`set_status`, `set_fields`, `set_body`, and the four edge pairs `blocker_add`/`blocker_rm`,
 `after_add`/`after_rm`, `waits_add`/`waits_rm`, `serves_add`/`serves_rm`. Each
 answers with what its service function returns, and a rule llpm refuses comes
 back as a tool error carrying llpm's own message rather than a protocol failure.

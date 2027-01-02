@@ -312,6 +312,21 @@ def _build_parser():
     p_set.add_argument("ticket_id", help="Ticket ID")
     p_set.add_argument("assignments", nargs="+", help="Field assignments (e.g., priority=high effort=large)")
 
+    # -- body --
+    p_body = subparsers.add_parser(
+        "body",
+        description=(
+            "Replace a ticket's whole markdown body, from --file or stdin. The "
+            "frontmatter is kept; only 'updated' changes. To edit what is there, "
+            "start from the 'body' key of 'llpm show <ID> --json' and send the "
+            "result back."
+        ),
+        help="Replace a ticket's body from a file or stdin",
+    )
+    p_body.add_argument("ticket_id", help="Ticket ID")
+    p_body.add_argument("--file", dest="body_file", metavar="PATH",
+                        help="File holding the new body (default: stdin)")
+
     # -- blocker --
     p_blocker = subparsers.add_parser(
         "blocker",
@@ -670,6 +685,7 @@ def _run(args, parser, subparsers) -> None:
         "detach": commands.cmd_detach,
         "cards": commands.cmd_cards,
         "set": commands.cmd_set,
+        "body": commands.cmd_body,
         "archive": commands.cmd_archive,
         "delete": commands.cmd_delete,
         "goals": commands.cmd_goals,
