@@ -64,6 +64,48 @@ stem = "myrepo"                        # repos.<stem>.llpm.* namespace
 ca   = "/path/to/rootCA.pem"           # optional — see TLS trust below
 ```
 
+## What is ready, and what to do next
+
+`llpm list --ready` is the facts: every ticket whose stored status is `open`,
+that nothing blocks (`blockers`, `waits_on`), and that is not a person's card.
+Missing criteria, effort or tier take nothing off the list. With `--json` each
+ticket also carries
+
+- `problems`: what `llpm lint` says about it (`no-ac`, `no-effort`, `no-tier`,
+  `requires-human`), `[]` when nothing;
+- `after_satisfied`: whether everything it should come `after` is finished.
+
+`llpm next` is one ordering over that list, for convenience. It leaves out the
+tickets with a problem the board holds back, and sorts the rest by priority,
+then `after`, then id. Every input to that order is something a planner set on
+the tickets. Nothing requires `next`: a caller that wants to decide for itself
+reads `llpm list --ready --json`.
+
+```bash
+llpm list --ready --json               # the facts, to choose from
+llpm list --ready --type task --tier light
+llpm next                              # the first ticket in llpm's ordering
+llpm next --type task,feature -n 5
+```
+
+With nothing to offer, `next` says how many open tickets each reason held back.
+Neither command writes anything; claiming is `llpm status <ID> in-progress`.
+
+The board says what its criteria section is called and what `next` holds back
+(see "Board settings"). These are the defaults:
+
+```toml
+[dispatch]
+criteria_heading = { task = "Acceptance Criteria", feature = "Verification" }
+hold_back = ["no-ac", "requires-human", "no-tier"]   # add "no-effort" to require a size
+```
+
+A board whose specs say `## Done when` sets `criteria_heading = { task = "Done when" }`;
+types it does not name keep their default.
+
+The HTTP API takes the same filters (`GET /<board>/tickets?ready=true&type=task&tier=light`,
+`GET /<board>/next?type=task`), as do the MCP tools `list_tickets` and `next_tickets`.
+
 ## Board settings (`llpm config`)
 
 A board's settings live with the board, so the CLI, the HTTP API (`llpm serve`,
@@ -79,10 +121,14 @@ or an app that mounts it) and MCP all follow the same ones on every machine.
 intake:
   auto_approve: [task]     # agent-filed tickets of these types may land open, not draft
   require_goal: warn       # off | warn | enforce: what `llpm orphans` reports
+dispatch:
+  criteria_heading:
+    task: Done when        # the section that says what proves a task's work
+  hold_back: [no-ac, requires-human, no-tier]   # what keeps a ticket out of `llpm next`
 ---
 ```
 
-In `.llpm/config.toml` the same section is spelled as a table:
+In `.llpm/config.toml` each section is spelled as a table:
 
 ```toml
 [intake]

@@ -452,6 +452,10 @@ def cmd_list(args) -> None:
 
     use_json = getattr(args, "json", False)
 
+    if getattr(args, "ready", False):
+        _list_ready(store, args, use_json)
+        return
+
     # The board is loaded whole (filtering is pure, and children resolve against
     # every ticket), so an empty board is still distinguishable from filters
     # that matched nothing -- two different messages in the table view.
@@ -464,6 +468,7 @@ def cmd_list(args) -> None:
             status=getattr(args, "status", None),
             type=getattr(args, "type", None),
             parent=getattr(args, "parent", None),
+            tier=getattr(args, "tier", None),
         )
 
     if use_json:
@@ -486,6 +491,35 @@ def cmd_list(args) -> None:
         tier_chip = f" [{tier}]" if tier else ""
         print(f"{t['id']:<16} {t['type']:<11} {t['effective_status']:<15} "
               f"{t['priority']:<11} {_label(t)}{tier_chip}")
+
+
+def _list_ready(store: TicketStore, args, use_json: bool) -> None:
+    """``llpm list --ready``: what could be worked on now, with the facts a
+    caller needs to choose (TASK-027)."""
+    with _cli_errors():
+        ready = service.list_tickets(
+            store,
+            ready=True,
+            status=getattr(args, "status", None),
+            type=getattr(args, "type", None),
+            parent=getattr(args, "parent", None),
+            tier=getattr(args, "tier", None),
+        )
+    if use_json:
+        _json_out(ready)
+        return
+    if not ready:
+        print("No ready tickets.")
+        return
+    print(f"{'ID':<16} {'Type':<11} {'Priority':<11} {'Effort':<11} Title")
+    print("-" * 75)
+    for t in ready:
+        tier_chip = f" [{t['model_tier']}]" if t["model_tier"] else ""
+        notes = list(t["problems"])
+        if not t["after_satisfied"]:
+            notes.append("after: " + ", ".join(t["after"]))
+        print(f"{t['id']:<16} {t['type']:<11} {t['priority']:<11} {t['effort'] or '-':<11} "
+              f"{_label(t)}{tier_chip}" + (f"  ({'; '.join(notes)})" if notes else ""))
 
 
 def cmd_board(args) -> None:
@@ -1580,7 +1614,7 @@ def cmd_lint(args) -> None:
         print("No problems.")
     else:
         scope = "ticket(s)" if ids else f"'{status}' ticket(s)" if status else "ticket(s)"
-        print(f"-- {len(report)} {scope} not ready to dispatch --")
+        print(f"-- {len(report)} {scope} with dispatch problems --")
         for r in report:
             print(f"  {r['id']:<12} {r['title']}  [{r['status']}]  {', '.join(r['problems'])}")
         print()
@@ -1595,7 +1629,7 @@ def cmd_lint(args) -> None:
 
 
 def cmd_next(args) -> None:
-    """Ready-ticket selection -- step 1 of the autonomous loop (FEAT-009).
+    """One ordering over the ready tickets (FEAT-009, TASK-027).
 
     A selector, not a claim: it prints what to work on next and changes
     nothing, so `llpm status <ID> in-progress` is still the claim (and still
@@ -1606,11 +1640,13 @@ def cmd_next(args) -> None:
     use_json = getattr(args, "json", False)
 
     with _cli_errors():
-        picked = service.next_tickets(
+        report = service.next_report(
             store,
+            type=getattr(args, "type", None),
             tier=getattr(args, "tier", None),
             limit=getattr(args, "limit", 1),
         )
+    picked = report["tickets"]
 
     if use_json:
         _json_out(picked)
@@ -1618,6 +1654,11 @@ def cmd_next(args) -> None:
 
     if not picked:
         print("No ready tickets.")
+        if report["held_back"]:
+            print(f"Held back, of {report['open']} open (one ticket can have several reasons):")
+            for code, count in report["held_back"].items():
+                print(f"  {code:<16} {count:>4}  {parser.DISPATCH_PROBLEMS[code]}")
+            print("See them all with 'llpm list --ready'.")
         return
 
     print(f"{'ID':<16} {'Type':<11} {'Priority':<11} {'Effort':<11} Title")

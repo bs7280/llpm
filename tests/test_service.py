@@ -1477,9 +1477,10 @@ class TestNextTicketsReadySet:
                     effort="small")
         assert service.next_tickets(store) == []
 
-    def test_a_ticket_with_no_effort_is_excluded(self, store):
-        _add_ticket(store, "Unsized", body=DISPATCHABLE_BODY)
-        assert service.next_tickets(store) == []
+    def test_a_ticket_with_no_effort_is_offered_and_still_linted(self, store):
+        ticket_id = _add_ticket(store, "Unsized", body=DISPATCHABLE_BODY)
+        assert ids(service.next_tickets(store)) == [ticket_id]
+        assert service.lint_tickets(store)[0]["problems"] == ["no-effort"]
 
     def test_only_open_tickets_are_ready(self, store):
         """draft/planned are the pre-work pipeline, in-progress is claimed,
@@ -1505,10 +1506,9 @@ class TestNextTicketsTier:
         assert sorted(ids(service.next_tickets(store, limit=5))) == sorted([heavy, light])
 
     def test_an_untagged_ticket_is_never_offered_at_all(self, store):
-        """The `or unset` half of the tier filter is unreachable today, and
-        deliberately so: `no-tier` is one of `dispatch_problems`' codes, so a
-        ticket with no `model_tier` is not dispatch-ready with or without a
-        tier filter. Pinned because the filter is written to admit it."""
+        """The tier filter admits an untagged ticket, but `no-tier` is held
+        back by default, so `next` offers it only on a board whose
+        `[dispatch] hold_back` leaves that out (test_ready.py)."""
         _ready_ticket(store, "Untagged", model_tier=None)
         assert service.next_tickets(store) == []
         assert service.next_tickets(store, tier="heavy") == []

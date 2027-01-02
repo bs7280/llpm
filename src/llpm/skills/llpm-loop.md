@@ -35,10 +35,12 @@ llpm next                          # the one ticket to work on next
 llpm next --tier light --json      # ...for your own model tier, as JSON
 ```
 
-That is the whole step. `llpm next` (FEAT-009) is the deterministic selector -- don't
-reimplement it out of `llpm list` + your own judgement, and don't take a ticket it didn't
-offer you. It prints `No ready tickets.` when the queue is dry, which is stop condition 1 in
-step 7.
+That is the whole step for this loop. `llpm next` is one ordering over the ready tickets,
+built only from what planners set on them, so a worker following it follows the plan: don't
+take a ticket it didn't offer you. (`--type task` keeps to tasks.) A session told to choose
+for itself reads `llpm list --ready --json` instead: every open, unblocked ticket, with its
+`problems` and `after_satisfied`. `next` prints `No ready tickets.` when the queue is dry, and
+what was held back and why, which is stop condition 1 in step 7.
 
 What it already did for you, so you don't have to:
 
@@ -48,10 +50,11 @@ What it already did for you, so you don't have to:
 - **Pre-work and claimed work are gone.** `draft` is an unspecified stub and `planned` is
   spec'd but not approved; `in-progress` is someone's claim and `review` is parked.
   `llpm backlog` shows the draft+planned pipeline -- that is the planner's queue, not yours.
-- **Undispatchable work is gone.** The same predicate `llpm lint` (TASK-014) reports gates
-  the ready set: acceptance criteria missing or still the template placeholder (`no-ac`), no
-  `effort` (`no-effort`), no `model_tier` (`no-tier`), `requires_human: true`
-  (`requires-human` -- a human owns it). A `no-ac` ticket you'd otherwise have to spec
+- **Undispatchable work is gone.** Of the problems `llpm lint` (TASK-014) reports, the
+  board's `[dispatch] hold_back` setting says which keep a ticket out. By default: criteria
+  missing or still the template placeholder (`no-ac`), no `model_tier` (`no-tier`),
+  `requires_human: true` (`requires-human` -- a human owns it). A missing `effort` is
+  reported and does not hold a ticket back. A `no-ac` ticket you'd otherwise have to spec
   yourself belongs back with the planner: leave it, don't write its criteria and then grade
   yourself against them. `llpm lint` is still worth running when you want to *see* what was
   skipped and why.
@@ -186,9 +189,8 @@ Stop the loop when:
 
 ## What This Skill Does NOT Do
 
-- **Does not re-implement selection** -- step 1 is `llpm next` (FEAT-009) and nothing else.
-  Don't rebuild it out of `llpm list` plus your own filtering; if `llpm next` offers nothing,
-  the queue is dry, not wrong.
+- **Does not re-implement selection** -- step 1 is `llpm next`, whose order is the planner's.
+  If it offers nothing, read the reasons it prints and report them; don't work around them.
 - **Does not fix the claim race** -- documents it as a tolerable-at-small-N gap, not a bug
   this skill patches.
 - **Does not enforce `## Handoff` via schema** -- convention only, unvalidated, on purpose.

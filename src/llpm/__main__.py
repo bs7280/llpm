@@ -52,12 +52,22 @@ def _build_parser():
         description=(
             "List all active (non-archived) tickets in a table. Shows effective status, "
             "which means tickets with unresolved blockers show as 'blocked' regardless "
-            "of their stored status. Supports filtering by status, type, and parent."
+            "of their stored status. Supports filtering by status, type, parent and "
+            "model tier. --ready lists what could be worked on now and nothing more "
+            "than that: stored status 'open', no unresolved blocker or wait, not a "
+            "person's card from an outside tracker. Nothing else takes a ticket off "
+            "it; with --json each ticket also carries 'problems' (what 'llpm lint' "
+            "says about it) and 'after_satisfied', so a caller can choose its own "
+            "order. 'llpm next' is one ordering over the same list."
         ),
         help="List tickets with optional filters",
     )
     p_list.add_argument("--status", help="Filter by effective status (e.g., open, blocked, in-progress)")
-    p_list.add_argument("--type", help="Filter by ticket type (e.g., task, feature, epic)")
+    p_list.add_argument("--type", help="Filter by ticket type (e.g., task, feature, epic); several comma-separated")
+    p_list.add_argument("--ready", action="store_true",
+                        help="Only tickets that could be worked on now: open, unblocked, not a card")
+    p_list.add_argument("--tier", choices=sorted(VALID_MODEL_TIERS),
+                        help="Only tickets tagged for this model tier (or untagged)")
     p_list.add_argument("--parent", help="Filter by parent ticket ID (case-insensitive)")
     p_list.add_argument("--json", action="store_true", help="Output as JSON array (sorted by priority high->low, then ID)")
     p_list.add_argument("--include-archived", action="store_true", help="Include archived tickets (only with --json)")
@@ -531,7 +541,8 @@ def _build_parser():
             "Report which tickets are not ready to hand to a worker: acceptance "
             "criteria missing or still the template placeholder ('no-ac' -- judged "
             "on '## Acceptance Criteria' for a task, '## Verification' for a "
-            "feature), 'effort' unset ('no-effort'), 'requires_human: true' "
+            "feature, or the headings the board's [dispatch] criteria_heading "
+            "names), 'effort' unset ('no-effort'), 'requires_human: true' "
             "('requires-human' -- not dispatchable by design, surface it rather "
             "than claim it), 'model_tier' unset ('no-tier'). "
             "A report, never a gate: like 'llpm orphans' this refuses nothing at "
@@ -540,8 +551,8 @@ def _build_parser():
             "effective status is 'open' (the ready set); name IDs to lint exactly "
             "those whatever their status, or --status all for the whole board. "
             "Exits 0 even when it reports problems; --strict exits 1 instead, for "
-            "scripts. 'llpm next' (FEAT-009) filters the ready set on the same "
-            "predicate."
+            "scripts. 'llpm next' leaves out tickets with the problems the board's "
+            "[dispatch] hold_back names (default: all but 'no-effort')."
         ),
         help="Report tickets that aren't dispatch-ready (AC, effort, tier)",
     )
@@ -557,22 +568,27 @@ def _build_parser():
     p_next = subparsers.add_parser(
         "next",
         description=(
-            "Select the ticket(s) a worker should be handed next -- step 1 of the "
-            "autonomous loop. A ticket is ready when its EFFECTIVE status is 'open' "
-            "(so unresolved 'blockers' and blocking 'waits_on' stems already exclude "
-            "it) and 'llpm lint' finds no problem with it: acceptance criteria "
-            "present, 'effort' and 'model_tier' set, not 'requires_human'. Order is "
+            "One ordering over the ready tickets, as a convenience. It is 'llpm list "
+            "--ready' less the tickets with a problem the board's [dispatch] "
+            "hold_back names (default: no acceptance criteria, no 'model_tier', or "
+            "'requires_human'; a missing 'effort' is only reported, by 'llpm lint'). "
+            "Order is "
             "deterministic -- priority high->low, then an 'after:' tie-break (a "
             "ticket whose 'after' targets are all complete/closed comes first), then "
-            "ID -- so the same board always answers the same way. "
+            "ID -- so the same board always answers the same way. Every input to "
+            "that order is something a planner set on the tickets; llpm adds no "
+            "judgement of its own. A caller that wants to decide for itself reads "
+            "'llpm list --ready --json' instead. "
             "Selection only: it writes nothing and claims nothing, so claiming is "
-            "still 'llpm status <ID> in-progress'. Prints 'No ready tickets.' when "
-            "the queue is dry."
+            "still 'llpm status <ID> in-progress'. With nothing to offer it prints "
+            "'No ready tickets.' and how many open tickets each reason held back."
         ),
         help="Select the next ready ticket(s), deterministically (FEAT-009)",
     )
     p_next.add_argument("--tier", choices=sorted(VALID_MODEL_TIERS),
                         help="Only tickets tagged for this model tier (or untagged)")
+    p_next.add_argument("--type", metavar="TYPES",
+                        help="Only these ticket types (e.g., task, or task,feature)")
     p_next.add_argument("-n", "--limit", type=int, default=1, metavar="N",
                         help="How many tickets to return (default: 1)")
     p_next.add_argument("--json", action="store_true", help="Output as JSON array")

@@ -151,27 +151,35 @@ def make_router(store_for: StoreFor, boards: Boards | None = None) -> APIRouter:
         status: str | None = None,
         type: str | None = None,
         parent: str | None = None,
+        tier: str | None = None,
+        ready: bool = False,
         include_archived: bool = False,
         fields: str | None = None,
     ):
+        """The listing. ``ready=true`` is ``llpm list --ready``: the open,
+        unblocked tickets, each with ``problems`` and ``after_satisfied``."""
         with _mapped():
             return service.list_tickets(
                 store_for(repo),
                 status=status,
                 type=type,
                 parent=parent,
+                tier=tier,
+                ready=ready,
                 include_archive=include_archived,
                 fields=_split_fields(fields),
             )
 
     @router.get("/{repo}/next")
-    def get_next(repo: str, tier: str | None = None, limit: int = 1):
-        """Ready-ticket selection (FEAT-009) -- the scheduler primitive a
-        dispatcher polls. Declared before ``/{repo}/tickets/{ticket_id}``'s
+    def get_next(
+        repo: str, type: str | None = None, tier: str | None = None, limit: int = 1
+    ):
+        """One ordering over the ready tickets (FEAT-009); ``type`` may name
+        several, comma-separated. Declared before ``/{repo}/tickets/{ticket_id}``'s
         sibling routes for readability only; ``next`` is a distinct path
         segment, so no route shadows another."""
         with _mapped():
-            return service.next_tickets(store_for(repo), tier=tier, limit=limit)
+            return service.next_tickets(store_for(repo), type=type, tier=tier, limit=limit)
 
     @router.get("/{repo}/tickets/{ticket_id}")
     def get_ticket(repo: str, ticket_id: str, body: bool = True):

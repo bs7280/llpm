@@ -174,8 +174,9 @@ Once a feature has a complete spec and tasks with clear acceptance criteria:
 ```bash
 # Check dispatch readiness FIRST -- `llpm lint` is the machine half of the
 # checklist below: acceptance criteria present and not still the template
-# placeholder (## Verification for a feature), `effort` set, `model_tier` set,
-# and it flags `requires_human: true` as "not for a worker".
+# placeholder (## Verification for a feature, or the headings this board's
+# [dispatch] settings name), `effort` set, `model_tier` set, and it flags
+# `requires_human: true` as "not for a worker".
 llpm lint TASK-001 TASK-002        # prints "No problems." when they're ready
 
 # Mark the feature as planned (spec is done)
