@@ -218,6 +218,11 @@ class LocalDirStore:
     def write(self, ref: Path, frontmatter: dict, body: str) -> None:
         _parser.write_document(ref, frontmatter, body)
 
+    def write_many(self, writes: list[tuple[Path, dict, str]]) -> None:
+        """Several tickets at once (TASK-030). Files have no commit to share."""
+        for ref, frontmatter, body in writes:
+            self.write(ref, frontmatter, body)
+
     def create_exclusive(self, filename: str, content: str) -> Path:
         filepath = self.tickets_dir / filename
         fd = os.open(str(filepath), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -844,6 +849,47 @@ class MdTreeStore:
     def write(self, ref: VaultRef, frontmatter: dict, body: str) -> None:
         content = self._serialize(frontmatter, body)
         self._put(ref.vault_stem, content)
+
+    # The service's ceiling on one `notes:batch` request.
+    _BATCH_SIZE = 500
+
+    def write_many(self, writes: list[tuple[VaultRef, dict, str]]) -> None:
+        """Several tickets in one request, which the vault makes one commit
+        (TASK-030): ``POST /api/v1/notes:batch``.
+
+        A vault without that route answers 404 and gets one PUT per ticket. The
+        route applies its notes one by one, so a note it reports as ``error``
+        leaves the others written; that is raised, naming the failed ones.
+        """
+        notes = [{"stem": ref.vault_stem, "content": self._serialize(fm, body)}
+                 for ref, fm, body in writes]
+        for start in range(0, len(notes), self._BATCH_SIZE):
+            chunk = notes[start:start + self._BATCH_SIZE]
+            self._invalidate(*(n["stem"] for n in chunk))
+            req = urllib.request.Request(
+                f"{self._base}/api/v1/notes:batch",
+                data=json.dumps({"notes": chunk}).encode(),
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            try:
+                with self._open(req) as r:
+                    answer = json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+                for note in notes[start:]:
+                    self._put(note["stem"], note["content"])
+                return
+            failed = [f"{x['stem']} ({x.get('detail')})"
+                      for x in answer.get("results", []) if x.get("status") == "error"]
+            if failed:
+                unsent = len(notes) - start - len(chunk)
+                raise MdTreeStoreError(
+                    f"The vault could not write {', '.join(failed)}. The other tickets "
+                    f"sent with them were written"
+                    + (f"; {unsent} more were not sent." if unsent else ".")
+                )
 
     def create_exclusive(self, filename: str, content: str) -> VaultRef:
         """Create a new ticket note exclusively.
