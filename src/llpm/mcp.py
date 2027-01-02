@@ -21,12 +21,11 @@ messages:
   serves the remote option and marginalia's ``/api/llpm`` mount gets it free.
 
 What the two transports do NOT share is identity. Over stdio the client
-introduces itself in the handshake and the server runs in a checkout, so
-``created_by`` falls back to that name and the board's ``[intake] auto_approve``
-list applies, exactly as for the CLI. Over HTTP there is no shell, no checkout
-and (deliberately) no session state, so the caller names ``created_by`` in the
-arguments and an agent-origin create always lands ``draft`` -- the same ruling
-the REST surface already makes.
+introduces itself in the handshake, so ``created_by`` falls back to that name.
+Over HTTP there is no shell and (deliberately) no session state, so the caller
+names ``created_by`` in the arguments -- the same ruling the REST surface
+already makes. The board's settings (``[intake] auto_approve``) apply on both:
+the service reads them from the board (TASK-023).
 
 Results are the service's own return values, and the lean ones: a mutation
 answers what changed (``{"id", "previous_status", "status", …}``) rather than
@@ -537,8 +536,8 @@ TOOLS_BY_NAME: dict[str, Tool] = {tool.name: tool for tool in TOOLS}
 class Session:
     """One MCP conversation with one board.
 
-    Holds the store, the identity tickets it files are stamped with, and the
-    board's intake policy. ``handle`` takes a decoded JSON-RPC message and
+    Holds the store and the identity tickets it files are stamped with.
+    ``handle`` takes a decoded JSON-RPC message and
     returns the message to send back, or None when there is nothing to answer
     (a notification).
 
@@ -552,12 +551,13 @@ class Session:
         self,
         store: TicketStore,
         *,
-        auto_approve=(),
+        auto_approve=None,
         created_by: str | None = None,
         origin: str = "agent",
     ) -> None:
         self.store = store
-        self.auto_approve = tuple(auto_approve or ())
+        # None: the board's own settings decide, read afresh on each create.
+        self.auto_approve = auto_approve
         self.created_by = created_by
         self.origin = origin
         self.client: dict = {}

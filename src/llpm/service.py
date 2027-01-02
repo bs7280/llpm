@@ -15,6 +15,7 @@ TASK-018 ``create_ticket``/``set_fields``, TASK-019 the four edge pairs. Every
 from __future__ import annotations
 
 import re
+import tomllib
 from datetime import date
 from importlib import resources as importlib_resources
 from pathlib import Path
@@ -153,6 +154,138 @@ def resolve_id(store: TicketStore, ticket_id: str) -> str:
     if len(hits) > 1:
         raise Invalid(f"'{ticket_id}' is an alias of more than one ticket: {', '.join(hits)}.")
     return hits[0] if hits else ticket_id
+
+
+# -- Board settings (TASK-023) ------------------------------------------------
+#
+# A board's settings live with the board: a note beside its tickets on a vault
+# board (``store.settings_ref``), whose frontmatter is the sections below. The
+# project's ``.llpm/config.toml`` (``store.local_config``, a path put there by
+# whoever built the store from a checkout) is the fallback, and on a local-dir
+# board the only source. ``[store]`` and ``[tracker]`` stay in the local file:
+# they say where the board is and name a key held on that machine.
+#
+# Every section a board may set, with each setting's default. Adding a section
+# is adding an entry here and reading it with ``board_settings``.
+BOARD_SETTINGS: dict[str, dict] = {
+    "intake": {"auto_approve": [], "require_goal": "warn"},
+}
+
+
+def _settings_sections(data: dict, where: str) -> dict[str, dict]:
+    """The board sections of a parsed settings source. An empty key
+    (``intake:`` with nothing under it) counts as absent."""
+    sections = {}
+    for name in BOARD_SETTINGS:
+        section = data.get(name)
+        if section is None:
+            continue
+        if not isinstance(section, dict):
+            raise Invalid(f"'{name}' in {where} must be a table of settings, got {section!r}.")
+        sections[name] = section
+    return sections
+
+
+def _note_settings(store: TicketStore) -> dict[str, dict] | None:
+    """The settings note's sections, or None when the board has no note."""
+    ref = getattr(store, "settings_ref", None)
+    text = store.read_settings() if ref else None
+    if text is None:
+        return None
+    try:
+        data, _body = parser.parse_text(text, source=ref)
+    except (ValueError, yaml.YAMLError) as e:
+        # Loud, like a broken config.toml: running on without the board's
+        # policy is worse than stopping.
+        raise Invalid(f"Could not read the board's settings note {ref}: {e}") from e
+    return _settings_sections(data, ref)
+
+
+def _local_settings(store: TicketStore) -> dict[str, dict]:
+    path = getattr(store, "local_config", None)
+    if path is None:
+        return {}
+    try:
+        data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:  # TOMLDecodeError is a ValueError
+        raise Invalid(f"Could not read {path}: {e}") from e
+    return _settings_sections(data, str(path))
+
+
+def board_settings(store: TicketStore, section: str) -> dict:
+    """One section of the board's settings, defaults filled in.
+
+    Read afresh on every call and never cached, so a server that lives for
+    weeks follows an edit at once (TASK-021 was that mistake). A section is
+    taken whole: where the note has it, the local file's copy is not read.
+    """
+    found = (_note_settings(store) or {}).get(section)
+    if found is None:
+        found = _local_settings(store).get(section) or {}
+    return {**BOARD_SETTINGS[section], **found}
+
+
+def describe_settings(store: TicketStore) -> dict:
+    """Every setting in force and where it came from -- ``llpm config``.
+
+    ``source`` is ``note``, ``local`` or ``default``. ``known`` is False for a
+    key llpm has no such setting for (a typo, usually): shown, and ignored."""
+    note, local = _note_settings(store), _local_settings(store)
+    settings, shadowed = [], []
+    for section, defaults in BOARD_SETTINGS.items():
+        source = "note" if section in (note or {}) else "local"
+        found = (note or {}).get(section, local.get(section, {}))
+        if source == "note" and section in local:
+            shadowed.append(section)
+        for key in [*defaults, *(k for k in found if k not in defaults)]:
+            settings.append({
+                "section": section,
+                "key": key,
+                "value": found.get(key, defaults.get(key)),
+                "source": source if key in found else "default",
+                "known": key in defaults,
+            })
+    path = getattr(store, "local_config", None)
+    return {
+        "note": getattr(store, "settings_ref", None),
+        "note_exists": note is not None,
+        "local_file": str(path) if path else None,
+        "shadowed": shadowed,
+        "settings": settings,
+    }
+
+
+_SETTINGS_NOTE_BODY = """
+# Board settings
+
+llpm reads this note's frontmatter: the CLI, the HTTP API and both MCP
+transports all follow it, and an edit here takes effect on the next call.
+`llpm config` prints what is in force.
+"""
+
+
+def push_settings(store: TicketStore) -> dict:
+    """Copy the local file's board sections into the board's settings note,
+    once -- ``llpm config push``. A note that exists is never overwritten."""
+    ref = getattr(store, "settings_ref", None)
+    if ref is None:
+        raise Invalid(
+            "This board is a local directory: its settings are the project's "
+            ".llpm/config.toml, and there is no note to push them to."
+        )
+    sections = _local_settings(store)
+    if not sections:
+        known = ", ".join(f"[{name}]" for name in BOARD_SETTINGS)
+        raise Invalid(f"The local config file has no board settings to push ({known}).")
+    try:
+        store.create_settings(parser.serialize_document(sections, _SETTINGS_NOTE_BODY))
+    except FileExistsError as e:
+        raise Conflict(
+            f"The board already has a settings note, {ref}. Edit it there; nothing was changed."
+        ) from e
+    return {"note": ref, "sections": list(sections)}
 
 
 # -- Ticket serialization ----------------------------------------------------
@@ -1018,7 +1151,7 @@ def create_ticket(
     created_by: str | None = None,
     serves=None,
     triage: bool = False,
-    auto_approve=(),
+    auto_approve=None,
     today: str | None = None,
     include_ticket: bool = False,
 ) -> dict:
@@ -1032,11 +1165,11 @@ def create_ticket(
     passes the answer in.
 
     ``auto_approve`` is the board's ``[intake] auto_approve`` list (FEAT-011,
-    policy-as-data in ``.llpm/config.toml``). "Kind" for that policy is the
-    ticket ``type`` -- there is no separate kind taxonomy in the schema. The
-    list is a parameter rather than something read from the store because the
-    config lives in the repo checkout, which a server need not have; a caller
-    that passes nothing gets the conservative answer (agent -> draft).
+    policy-as-data). "Kind" for that policy is the ticket ``type`` -- there is
+    no separate kind taxonomy in the schema. Callers leave it None and the
+    board's own settings answer (``board_settings``, TASK-023), so the CLI, the
+    HTTP mount and both MCP transports cannot differ; a list overrides them.
+    A board that sets nothing gets the conservative answer (agent -> draft).
 
     Goal attachment is never enforced here: creation always succeeds whatever
     ``serves``/``parent``/``triage`` say (ruling from Ben+fable 2026-08-01).
@@ -1096,8 +1229,11 @@ def create_ticket(
     # a bare template body is a placeholder, hence draft. The intake policy
     # then overrides that for unapproved agent-origin kinds (FEAT-011).
     status = "open" if body else "draft"
-    if origin == "agent" and ticket_type not in (auto_approve or ()):
-        status = "draft"
+    if origin == "agent":
+        if auto_approve is None:
+            auto_approve = board_settings(store, "intake")["auto_approve"]
+        if ticket_type not in _as_list(auto_approve):
+            status = "draft"
 
     stamp = today or _today()
 

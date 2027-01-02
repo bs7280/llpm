@@ -493,7 +493,7 @@ def _build_parser():
             "neither their own 'serves' nor any ancestor's -- and aren't tagged 'triage'. "
             "Pull-based only (FEAT-011): 'llpm create' never blocks or warns on this at "
             "creation time, goal attachment is entirely optional there. '[intake] "
-            "require_goal' (off|warn|enforce, default warn) in .llpm/config.toml controls "
+            "require_goal' (off|warn|enforce, default warn) in the board's settings controls "
             "this report: 'off' mutes it for boards that don't track goals, 'warn' shows "
             "it informationally, 'enforce' is the per-board opt-in for a future dispatcher "
             "to refuse to select orphaned agent tickets as ready work -- llpm has no "
@@ -503,6 +503,26 @@ def _build_parser():
         help="Report agent-created tickets with no goal attachment (FEAT-011)",
     )
     p_orphans.add_argument("--json", action="store_true", help="Output as JSON array")
+
+    # -- config --
+    p_config = subparsers.add_parser(
+        "config",
+        description=(
+            "Print the board's settings in force and where each came from: the "
+            "board's settings note, the local .llpm/config.toml, or llpm's default. "
+            "On a vault board they live in a note beside the tickets "
+            "(repos.<board>.llpm.config, the settings as its frontmatter), so the "
+            "CLI, the HTTP API and MCP all follow the same ones; a section the note "
+            "lacks comes from the local file. A local-dir board has only the file. "
+            "[store] and [tracker] always stay in the local file. "
+            "'llpm config push' copies the local file's board sections into the "
+            "note, once: it refuses when the note exists."
+        ),
+        help="Show the board's settings and their source; 'push' moves them to the board",
+    )
+    p_config.add_argument("config_action", nargs="?", choices=["push"],
+                          help="push: copy the local file's board settings into the board's note")
+    p_config.add_argument("--json", action="store_true", help="Output as JSON object")
 
     # -- lint --
     p_lint = subparsers.add_parser(
@@ -674,6 +694,7 @@ def _run(args, parser, subparsers) -> None:
         "delete": commands.cmd_delete,
         "goals": commands.cmd_goals,
         "orphans": commands.cmd_orphans,
+        "config": commands.cmd_config,
         "lint": commands.cmd_lint,
         "next": commands.cmd_next,
         "project": commands.cmd_project,

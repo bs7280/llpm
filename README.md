@@ -64,6 +64,46 @@ stem = "myrepo"                        # repos.<stem>.llpm.* namespace
 ca   = "/path/to/rootCA.pem"           # optional — see TLS trust below
 ```
 
+## Board settings (`llpm config`)
+
+A board's settings live with the board, so the CLI, the HTTP API (`llpm serve`,
+or an app that mounts it) and MCP all follow the same ones on every machine.
+
+| Board | Where its settings are |
+|---|---|
+| Vault (`mdtree`) | The note `repos.<board>.llpm.config`, beside the tickets. Its frontmatter is the settings, so they can be read and changed on the web. |
+| Local directory (`dir`) | `.llpm/config.toml` in the project |
+
+```yaml
+---
+intake:
+  auto_approve: [task]     # agent-filed tickets of these types may land open, not draft
+  require_goal: warn       # off | warn | enforce: what `llpm orphans` reports
+---
+```
+
+In `.llpm/config.toml` the same section is spelled as a table:
+
+```toml
+[intake]
+auto_approve = ["task"]
+require_goal = "warn"
+```
+
+```bash
+llpm config           # each setting in force, and whether the note or the local file set it
+llpm config push      # copy the local file's board settings into the note, once
+```
+
+- A vault board with no note follows the local file, and so does any section the
+  note lacks. Where both have a section, the note's is used whole: the two are
+  not mixed setting by setting.
+- `push` refuses when the note exists. Edit the note from then on.
+- Settings are read on every call, so a running server follows an edit at once.
+- A note or file that cannot be parsed is an error, not a silent default.
+- `[store]` and `[tracker]` always stay in the local file: one says where the
+  board is, the other names a key held on that machine.
+
 ## Outside trackers (`[tracker]`)
 
 A repo that shares a tracker with other people (a Kaneo board, GitHub issues)
@@ -230,7 +270,8 @@ back as a tool error carrying llpm's own message rather than a protocol failure.
 
 **Provenance.** Tickets filed through MCP are `origin: agent` (pass
 `origin: "human"` when relaying a request a person made) and therefore land
-`draft` unless the board's `[intake] auto_approve` list covers their type.
+`draft` unless the board's `[intake] auto_approve` list covers their type (see
+"Board settings"; it applies over stdio and HTTP alike).
 `created_by` is the caller, resolved in this order: the argument on the call,
 then `--created-by` / `LLPM_CREATED_BY`, then the name the client gave in the
 MCP handshake. This server never runs git, so `set_status` records only the

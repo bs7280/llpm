@@ -1682,7 +1682,7 @@ class TestIntakeConfigWithStoreOverride:
 
     def test_override_without_any_config_file_is_unchanged(self, tmp_path, monkeypatch, capsys):
         """No .llpm/config.toml anywhere above CWD -- override branches must
-        keep behaving exactly as before the fix: intake resolves to {}."""
+        keep behaving exactly as before the fix: no settings file to read."""
         import types
 
         empty_cwd = tmp_path / "no_config_here"
@@ -1694,7 +1694,7 @@ class TestIntakeConfigWithStoreOverride:
         cfg = commands._resolve_store_config(args)
         assert cfg["kind"] == "dir"
         assert cfg["docs_root"] == override_root.resolve()
-        assert cfg.get("intake") == {}
+        assert cfg.get("config_path") is None
 
         main(["--docs-root", str(override_root), "init"])
         main(["--docs-root", str(override_root), "orphans"])

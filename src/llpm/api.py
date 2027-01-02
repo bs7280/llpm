@@ -182,12 +182,9 @@ def make_router(store_for: StoreFor, boards: Boards | None = None) -> APIRouter:
     def post_ticket(repo: str, new: TicketCreate):
         """File a ticket; answer 201 with it as ``GET`` would render it.
 
-        No ``[intake] auto_approve`` list is passed: that policy lives in the
-        board's ``.llpm/config.toml``, which is a repo checkout the server need
-        not have. So an agent-origin create over HTTP always lands ``draft`` --
-        the conservative half of FEAT-011 -- and a caller that wants it open
-        flips the status in a second call. Wiring the config through
-        ``store_for``'s deployment is the follow-up.
+        An agent-origin create lands ``draft`` unless the board's ``[intake]
+        auto_approve`` covers its type. The service reads that from the board's
+        settings (TASK-023), so this mount needs no checkout to follow it.
         """
         with _mapped():
             result = service.create_ticket(

@@ -293,6 +293,14 @@ class FakeStore:
     def write_blob(self, name, text):
         self.blobs[name] = text
 
+    settings_ref = None
+
+    def read_settings(self):
+        return None
+
+    def create_settings(self, text):
+        raise ValueError("no settings note")
+
     def exists(self, ticket_id):
         return self.read(ticket_id) is not None
 
