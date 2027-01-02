@@ -187,6 +187,10 @@ llpm status TASK-001 open
 llpm status TASK-002 open
 ```
 
+A board can keep facts of its own on a ticket (which slow checks to run, how heavy a run
+is): `llpm config` lists them under `[fields]`, and `llpm set <ID> <field>=<value>` fills
+them in. A name that is not declared there is refused.
+
 `llpm lint` reports, it never refuses: `llpm status TASK-001 open` succeeds even
 on a ticket it flags. Clearing it is your job, not the command's. With no IDs it
 lints the whole ready set (`--status all` for the board, `--json` for a script,

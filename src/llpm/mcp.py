@@ -469,7 +469,8 @@ TOOLS: tuple[Tool, ...] = (
         "parent, tags, requires_human, milestone, hours, …). All or nothing: "
         "one bad value changes nothing. Cannot write status, the four edge "
         "lists or awaiting -- each has its own tool -- nor provenance, which "
-        "the system writes.",
+        "the system writes. Also takes the fields this board declares for itself "
+        "in the [fields] section of its settings; any other name is refused.",
         _schema(
             ["id", "fields"],
             id=_ID_ARG,

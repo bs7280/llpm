@@ -315,7 +315,9 @@ def _build_parser():
             "can be set in one call. Cannot set 'status' (use 'llpm status') or 'blockers' "
             "(use 'llpm blocker'). Cannot set 'id', 'type', 'created', 'updated', "
             "'completed' (managed automatically). List fields like 'tags' accept "
-            "comma-separated values. Use 'null' to clear a field."
+            "comma-separated values. Use 'null' to clear a field. A board may have "
+            "fields of its own, declared in the [fields] section of its settings "
+            "('llpm config' shows them); any other name is refused."
         ),
         help="Set frontmatter fields (field=value syntax)",
     )
@@ -595,7 +597,8 @@ def _build_parser():
             "names), 'effort' unset ('no-effort'), 'requires_human: true' "
             "('requires-human' -- not dispatchable by design, surface it rather "
             "than claim it), 'model_tier' unset ('no-tier'), unfinished tickets below "
-            "it ('open-children' -- the work is those). "
+            "it ('open-children' -- the work is those), a key neither llpm's nor "
+            "declared in the board's [fields] settings ('undeclared-field'). "
             "A report, never a gate: like 'llpm orphans' this refuses nothing at "
             "create or status time -- run it BEFORE marking a ticket open, or "
             "before spawning a worker for one. Defaults to every ticket whose "

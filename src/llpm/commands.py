@@ -459,10 +459,10 @@ def cmd_list(args) -> None:
     # The board is loaded whole (filtering is pure, and children resolve against
     # every ticket), so an empty board is still distinguishable from filters
     # that matched nothing -- two different messages in the table view.
-    board = service.load_board(
-        store, include_archive=getattr(args, "include_archived", False)
-    )
     with _cli_errors():
+        board = service.load_board(
+            store, include_archive=getattr(args, "include_archived", False)
+        )
         filtered = service.filter_tickets(
             board,
             status=getattr(args, "status", None),
@@ -539,10 +539,13 @@ def cmd_board(args) -> None:
 
     if use_json:
         idx = _children_index(tickets)
+        with _cli_errors():
+            declared = service.declared_fields(store)
         result = []
         for col_name in ("blocked", "open", "in-progress", "review"):
             for path, fm in columns[col_name]:
-                result.append(_ticket_to_dict(store, path, fm, children_by_parent=idx))
+                result.append(_ticket_to_dict(store, path, fm, children_by_parent=idx,
+                                              declared=declared))
         _json_out(result)
         return
 
@@ -584,10 +587,13 @@ def cmd_backlog(args) -> None:
 
     if use_json:
         idx = _children_index(tickets)
+        with _cli_errors():
+            declared = service.declared_fields(store)
         result = []
         for section in ("planned", "draft"):
             for path, fm in sections[section]:
-                result.append(_ticket_to_dict(store, path, fm, children_by_parent=idx))
+                result.append(_ticket_to_dict(store, path, fm, children_by_parent=idx,
+                                              declared=declared))
         _json_out(result)
         return
 
@@ -618,6 +624,8 @@ def cmd_show(args) -> None:
     # statuses, whether `effort:` is present at all), so it renders from the
     # frontmatter the service hands back.
     path, fm, body = _require_ticket(store, args.ticket_id)
+    with _cli_errors():
+        own_fields = service.own_field_values(fm, service.declared_fields(store))
     eff_status = parser.effective_status(store, fm)
 
     print(f"ID:        {fm['id']}")
@@ -701,6 +709,11 @@ def cmd_show(args) -> None:
 
     tags = fm.get("tags") or []
     print(f"Tags:      {', '.join(tags) if tags else '-'}")
+    # The board's own fields, under the names it declared (TASK-026).
+    for name, value in own_fields.items():
+        if value not in (None, "", []):
+            shown = ", ".join(map(str, value)) if isinstance(value, list) else value
+            print(f"{name + ':':<10} {shown}")
     location = path.resolve() if isinstance(path, Path) else path
     print(f"File:      {location}")
     # Agent sessions that touched this ticket, from the agent log index. Nothing
@@ -1760,7 +1773,8 @@ def cmd_lint(args) -> None:
         scope = "ticket(s)" if ids else f"'{status}' ticket(s)" if status else "ticket(s)"
         print(f"-- {len(report)} {scope} with dispatch problems --")
         for r in report:
-            print(f"  {r['id']:<12} {r['title']}  [{r['status']}]  {', '.join(r['problems'])}")
+            keys = f" ({', '.join(r['undeclared'])})" if r.get("undeclared") else ""
+            print(f"  {r['id']:<12} {r['title']}  [{r['status']}]  {', '.join(r['problems'])}{keys}")
         print()
         for code in parser.DISPATCH_PROBLEMS:
             if any(code in r["problems"] for r in report):

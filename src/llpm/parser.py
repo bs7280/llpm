@@ -581,6 +581,8 @@ DISPATCH_PROBLEMS = {
     "no-effort": "effort is unset -- nothing says how big the run is",
     "requires-human": "requires_human: true -- not dispatchable by design; surface it, don't claim it",
     "no-tier": "model_tier is unset -- the dispatcher can't choose a harness",
+    # Added by the service too, which knows what the board declares (TASK-026).
+    "undeclared-field": "carries a key that is neither llpm's nor declared in the [fields] section of the board's settings, so nothing shows it -- declare it, or take it off the ticket",
 }
 
 # The codes that keep a ticket out of `llpm next` unless the board's

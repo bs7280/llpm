@@ -133,7 +133,7 @@ Missing criteria, effort or tier take nothing off the list. With `--json` each
 ticket also carries
 
 - `problems`: what `llpm lint` says about it (`open-children`, `no-ac`,
-  `no-effort`, `no-tier`, `requires-human`), `[]` when nothing. `open-children`
+  `no-effort`, `no-tier`, `requires-human`, `undeclared-field`), `[]` when nothing. `open-children`
   means unfinished tickets sit below it (an epic, a feature split into tasks),
   so the work is those;
 - `after_satisfied`: whether everything it should come `after` is finished.
@@ -188,6 +188,8 @@ dispatch:
   criteria_heading:
     task: Done when        # the section that says what proves a task's work
   hold_back: [open-children, no-ac, requires-human, no-tier]   # what keeps a ticket out of `llpm next`
+fields:                    # the board's own fields, see below
+  checks: list
 ---
 ```
 
@@ -212,6 +214,47 @@ llpm config push      # copy the local file's board settings into the note, once
 - A note or file that cannot be parsed is an error, not a silent default.
 - `[store]` and `[tracker]` always stay in the local file: one says where the
   board is, the other names a key held on that machine.
+
+### Fields of the board's own (`[fields]`)
+
+A board can keep facts on its tickets that llpm itself does not understand, for
+whatever starts the work to read. Each is declared with a name and what it may
+hold:
+
+```toml
+[fields]
+checks = "list"                  # a list of strings
+load   = ["light", "heavy"]      # one of these words
+why    = "text"
+```
+
+```yaml
+fields:                          # the same, in a vault board's settings note
+  checks: list
+  load: [light, heavy]
+  why: text
+```
+
+```bash
+llpm set TASK-012 checks=turned,sim load=heavy
+llpm list --ready --json         # each ticket carries "checks": ["turned", "sim"], "load": "heavy"
+```
+
+- llpm stores the value, checks it against the declaration, shows it in `show`
+  and carries it as a key of its own in every ticket's JSON (`null`, or `[]` for
+  a list, when unset) and in `export`. It gives it no other meaning.
+- `null` clears a field. A declared word wins over that: where `none` is one of
+  the words, `load=none` stores it.
+- A name llpm uses itself cannot be declared. In a note, quote words YAML reads
+  as something else (`"yes"`, `"no"`, `"1"`).
+- `llpm set` refuses a name that is neither llpm's nor declared, and so do the
+  API's `PATCH` and MCP's `set_fields`.
+- A key already on a ticket that nobody declared is left alone. `llpm lint`
+  reports it as `undeclared-field` (`--status all` covers the whole board).
+  `llpm next` still offers the ticket unless the board adds that code to
+  `hold_back`.
+- A declaration that cannot be used is an error wherever tickets are listed or
+  shown, like any other broken setting.
 
 ## Outside trackers (`[tracker]`)
 

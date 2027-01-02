@@ -466,26 +466,24 @@ class TestPlanFields:
 
     @patch.object(commands, "_today", return_value="2026-03-20")
     def test_set_coerces_numbers(self, mock_today, docs_root, capsys):
-        run_cli("set", "FEAT-002", "hours=9", "estimate=10.25", "delta=-2",
-                docs_root=docs_root)
-        fm, _ = parser.parse_document(docs_root.joinpath(*self.FEAT2))
-        assert fm["hours"] == 9 and isinstance(fm["hours"], int)
-        assert fm["estimate"] == 10.25
-        assert fm["delta"] == -2
+        for given, stored in (("9", 9), ("10.25", 10.25), ("-2", -2)):
+            run_cli("set", "FEAT-002", f"hours={given}", docs_root=docs_root)
+            fm, _ = parser.parse_document(docs_root.joinpath(*self.FEAT2))
+            assert fm["hours"] == stored and type(fm["hours"]) is type(stored)
 
     @patch.object(commands, "_today", return_value="2026-03-20")
     def test_set_keeps_text_fields_and_leading_zeros_as_strings(
         self, mock_today, docs_root, capsys
     ):
-        run_cli("set", "FEAT-002", "title=2026", "code=007", "milestone=1",
-                "resource=migrations,e2e-browser", "version=1.2.3",
+        run_cli("set", "FEAT-002", "title=2026", "hours=007", "milestone=1",
+                "resource=migrations,e2e-browser", "branch=1.2.3",
                 docs_root=docs_root)
         fm, _ = parser.parse_document(docs_root.joinpath(*self.FEAT2))
         assert fm["title"] == "2026"
-        assert fm["code"] == "007"
+        assert fm["hours"] == "007"
         assert fm["milestone"] == "1"
         assert fm["resource"] == "migrations,e2e-browser"  # contract: a string
-        assert fm["version"] == "1.2.3"
+        assert fm["branch"] == "1.2.3"
 
     @patch.object(commands, "_today", return_value="2026-03-20")
     def test_json_carries_plan_fields_like_the_board(self, mock_today, docs_root, capsys):

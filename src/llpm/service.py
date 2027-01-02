@@ -174,6 +174,9 @@ BOARD_SETTINGS: dict[str, dict] = {
         "criteria_heading": parser.DISPATCH_CRITERIA_HEADING,
         "hold_back": list(parser.DISPATCH_HOLD_BACK),
     },
+    # The board's own fields (TASK-026): every key is a name the board chose,
+    # so there is nothing to default. Read with ``declared_fields``.
+    "fields": {},
 }
 
 
@@ -261,7 +264,7 @@ def describe_settings(store: TicketStore) -> dict:
                 "key": key,
                 "value": _in_force(section, key, found),
                 "source": source if key in found else "default",
-                "known": key in defaults,
+                "known": key in defaults or section == "fields",
             })
     path = getattr(store, "local_config", None)
     return {
@@ -391,13 +394,15 @@ def ticket_dict(
     body: str | None = None,
     children_by_parent: dict[str, list[str]] | None = None,
     board_by_id: dict[str, dict] | None = None,
+    declared: dict[str, str | list[str]] | None = None,
 ) -> dict:
     """Serialize a ticket to the JSON output schema.
 
     If body is None, it is omitted (list mode). If provided, it is included (show mode).
     ``children_by_parent`` (from ``children_index``) lets listings resolve children
     without reloading the board per ticket; ``show`` passes nothing and pays one load.
-    ``board_by_id`` (from ``board_index``) does the same for blockers.
+    ``board_by_id`` (from ``board_index``) does the same for blockers, and
+    ``declared`` (from ``declared_fields``) for the board's own fields.
     """
     eff_status, blocker_details, waits_details = _derive(store, fm, board_by_id)
     is_blocked = eff_status == "blocked"
@@ -458,6 +463,9 @@ def ticket_dict(
         "archived": archived,
         "path": str(path),
     }
+    result.update(own_field_values(
+        fm, declared_fields(store) if declared is None else declared
+    ))
 
     if body is not None:
         result["body"] = body
@@ -477,6 +485,78 @@ TICKET_FIELDS = frozenset({
     "commits", "managed_by", "tracker", "aliases", "created", "updated", "completed",
     "archived", "path",
 })
+
+
+# -- A board's own fields (TASK-026) -----------------------------------------
+#
+# The ``[fields]`` section of the board's settings declares facts the board
+# wants kept on its tickets and llpm does not understand: a name, and ``text``,
+# ``list`` or the list of words it may be. llpm stores, checks, shows and
+# returns them, as top-level keys like any other field, and gives them no
+# meaning.
+
+FIELD_KINDS = ("text", "list")
+
+_FIELD_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
+
+
+def _declaration_problem(name, kind) -> str | None:
+    """Why one ``[fields]`` entry can't be used, or None."""
+    if not isinstance(name, str) or not _FIELD_NAME_RE.match(name):
+        return "a field name is letters, digits, '_' and '-', not starting with a digit or '-'"
+    if name in RESERVED_FIELDS:
+        return "llpm uses that name itself"
+    if isinstance(kind, str) and kind in FIELD_KINDS:
+        return None
+    if isinstance(kind, list) and kind and all(
+        isinstance(word, str) and word and word.strip() == word for word in kind
+    ):
+        return None
+    return (f"a field is 'text', 'list' or a list of the words it may be, got {kind!r} "
+            f"(in a note, quote words YAML reads as something else: 'yes', 'no', '1')")
+
+
+def declared_fields(store: TicketStore) -> dict[str, str | list[str]]:
+    """The board's own fields, checked: name -> ``"text"``, ``"list"`` or the
+    words it may be. Read afresh per call, like every board setting."""
+    declared = board_settings(store, "fields")
+    for name, kind in declared.items():
+        problem = _declaration_problem(name, kind)
+        if problem:
+            raise Invalid(f"[fields] {name}: {problem}.")
+    return declared
+
+
+def own_field_values(fm: dict, declared: dict[str, str | list[str]]) -> dict:
+    """Each declared field's value on one ticket, always present: unset is None,
+    or ``[]`` for a list. A value written before the field was declared is
+    returned as it is, except that a list is always a list."""
+    return {name: _as_list(fm.get(name)) if kind == "list" else fm.get(name)
+            for name, kind in declared.items()}
+
+
+def _undeclared(fm: dict, declared: dict[str, str | list[str]]) -> list[str]:
+    """The keys on a ticket that are neither llpm's nor the board's own."""
+    return [str(key) for key in fm if key not in LLPM_FIELDS and key not in declared]
+
+
+def _coerce_own_field(field: str, value, kind: str | list[str]):
+    """Check one value against the field's declared kind."""
+    words = kind if isinstance(kind, list) else []
+    if isinstance(value, str) and value in words:
+        return value  # before the null spellings, so "none" can be a declared word
+    if _is_null(value):
+        return [] if kind == "list" else None
+    if words:
+        raise Invalid(f"Invalid {field} '{value}'. Must be one of: {', '.join(words)}")
+    if kind == "list":
+        items = value if isinstance(value, list) else [value]
+        if not all(isinstance(item, str) for item in items):
+            raise Invalid(f"Invalid {field} {value!r}. It must be a list of strings.")
+        return _as_list(value)
+    if not isinstance(value, str):
+        raise Invalid(f"Invalid {field} {value!r}. It must be text.")
+    return value
 
 
 _PRIORITY_RANK = {"high": 0, "medium": 1, "low": 2}
@@ -516,20 +596,29 @@ def _begin_read_scope(store: TicketStore) -> None:
         fn()
 
 
-def load_board(store: TicketStore, *, include_archive: bool = False) -> list[dict]:
+def load_board(
+    store: TicketStore,
+    *,
+    include_archive: bool = False,
+    declared: dict[str, str | list[str]] | None = None,
+) -> list[dict]:
     """Every ticket on the board, serialized, sorted priority high->low then ID.
 
     The children index is built once for the whole board (TASK-012), so this is
     one pass over the store however many tickets there are. Callers that want a
     subset filter the result -- ``filter_tickets`` is pure, and a filtered
-    listing still resolves children against the *whole* board.
+    listing still resolves children against the *whole* board. ``declared`` is
+    ``declared_fields(store)``, from a caller that already read it.
     """
+    if declared is None:
+        declared = declared_fields(store)
     _begin_read_scope(store)
     tickets = parser.load_all_tickets(store, include_archive=include_archive)
     index = children_index(tickets)
     by_id = board_index(tickets)
     dicts = [
-        ticket_dict(store, ref, fm, children_by_parent=index, board_by_id=by_id)
+        ticket_dict(store, ref, fm, children_by_parent=index, board_by_id=by_id,
+                    declared=declared)
         for ref, fm in tickets
     ]
     dicts.sort(key=_priority_key)
@@ -618,19 +707,22 @@ def list_tickets(
     body read per ready ticket; without it a listing reads no bodies.
     """
     # Before the board load, so a typo costs nothing.
-    check_fields(fields, TICKET_FIELDS | READY_FIELDS if ready else TICKET_FIELDS)
+    known = TICKET_FIELDS | READY_FIELDS if ready else TICKET_FIELDS
+    if fields is not None and not known.issuperset(fields):
+        known = known | frozenset(declared_fields(store))
+    check_fields(fields, known)
     _check_tier(tier)
     if ready:
         if status and status != "open":
             raise Invalid(f"A ready ticket is an open one: ready and status '{status}' "
                           f"cannot be combined.")
         found = ready_tickets(store, type=type, parent=parent, tier=tier)
-        if fields is not None:
-            found = [{f: t[f] for f in fields} for t in found]
-        return found
-    board = load_board(store, include_archive=include_archive)
-    return filter_tickets(board, status=status, type=type, parent=parent, tier=tier,
-                          fields=fields)
+    else:
+        board = load_board(store, include_archive=include_archive)
+        found = filter_tickets(board, status=status, type=type, parent=parent, tier=tier)
+    if fields is not None:
+        found = [{f: t[f] for f in fields if f in t} for t in found]
+    return found
 
 
 def read_ticket(store: TicketStore, ticket_id: str) -> tuple[Path, dict, str]:
@@ -720,6 +812,9 @@ def lint_tickets(
     only), and judging acceptance criteria needs one. So this reads the body of
     each *candidate* individually and of nothing else -- one extra request per
     candidate on a vault store, never one per ticket on the board.
+
+    An entry with ``undeclared-field`` among its problems also carries
+    ``"undeclared"``, the keys in question (TASK-026).
     """
     if status is not None and status not in LINT_STATUSES:
         raise Invalid(
@@ -727,7 +822,8 @@ def lint_tickets(
             f"{', '.join(sorted(LINT_STATUSES))}"
         )
 
-    whole = load_board(store)
+    declared = declared_fields(store)
+    whole = load_board(store, declared=declared)
     by_id = {str(t["id"]).upper(): t for t in whole if t.get("id")}
     if ids:
         candidates = []
@@ -749,11 +845,15 @@ def lint_tickets(
     for fm, body, effective in candidates:
         # A card named on purpose gets the one reason that matters: missing
         # criteria or a missing tier are not defects on something nobody dispatches.
+        undeclared = []
         if is_card(store, fm):
             problems = ["card"]
         else:
             entry = by_id.get(str(fm.get("id")).upper()) or {}
-            problems = _board_problems(entry, by_id) + parser.dispatch_problems(fm, body, headings)
+            undeclared = _undeclared(fm, declared)
+            problems = (_board_problems(entry, by_id)
+                        + parser.dispatch_problems(fm, body, headings)
+                        + (["undeclared-field"] if undeclared else []))
         if problems:
             report.append({
                 "id": fm.get("id"),
@@ -761,6 +861,7 @@ def lint_tickets(
                 "title": fm.get("title"),
                 "status": effective,
                 "problems": problems,
+                **({"undeclared": undeclared} if undeclared else {}),
             })
     return report
 
@@ -828,7 +929,8 @@ def _ready_and_cards(
     tier: str | None = None,
 ) -> tuple[list[dict], int]:
     """The ready tickets, and how many open cards were passed over."""
-    board = load_board(store)
+    declared = declared_fields(store)
+    board = load_board(store, declared=declared)
     by_id = {str(t["id"]).upper(): t for t in board if t.get("id")}
     ready, cards_open = [], 0
     for entry in filter_tickets(board, status="open", type=type, parent=parent, tier=tier):
@@ -839,7 +941,8 @@ def _ready_and_cards(
         ready.append({
             **entry,
             "problems": _board_problems(entry, by_id)
-                        + parser.dispatch_problems(fm, body, headings),
+                        + parser.dispatch_problems(fm, body, headings)
+                        + (["undeclared-field"] if _undeclared(fm, declared) else []),
             "after_satisfied": _after_satisfied(store, entry, by_id),
         })
     return ready, cards_open
@@ -1481,6 +1584,19 @@ FIELD_REDIRECTS = {
     "awaiting": "Use 'llpm status <id> review --awaiting <value>'.",
 }
 
+# What `set` takes besides the board's own fields.
+SETTABLE_FIELDS = frozenset({
+    "title", "gist", "priority", "effort", "model_tier", "parent", "tags",
+    "requires_human", "milestone", "batch", "resource", "hours", "branch",
+    "origin_request",
+})
+
+# Every key llpm itself may write to a ticket.
+LLPM_FIELDS = SETTABLE_FIELDS | FORBIDDEN_FIELDS | frozenset(FIELD_REDIRECTS) | {"export_base"}
+
+# Names a board may not declare: those, and the keys llpm adds to the JSON.
+RESERVED_FIELDS = LLPM_FIELDS | TICKET_FIELDS | READY_FIELDS | {"body", "body_html"}
+
 # `set` values arrive as strings from the CLI. Numeric-looking ones become
 # numbers (so `hours=9` stays numeric across edits) except in known text
 # fields -- and a leading zero ("007") is text, not a number.
@@ -1570,6 +1686,11 @@ def set_fields(
 ) -> dict:
     """Set simple frontmatter fields -- ``llpm set`` and ``PATCH …/{id}``.
 
+    Takes llpm's own simple fields (``SETTABLE_FIELDS``) and those the board
+    declares in ``[fields]``, each checked against its declared kind. Any other
+    name is refused, because nothing would ever show it (TASK-026). The
+    settings are read only when a name isn't llpm's.
+
     Every field is validated before any is applied, so a request with one bad
     value changes nothing. Fields that belong to another command are refused
     rather than quietly redirected: ``status``, the four edge lists and
@@ -1588,6 +1709,19 @@ def set_fields(
         if field in FIELD_REDIRECTS:
             raise Invalid(f"Cannot set '{field}' via 'set'. {FIELD_REDIRECTS[field]}")
 
+    declared = {} if SETTABLE_FIELDS.issuperset(fields) else declared_fields(store)
+    for field in fields:
+        if field in SETTABLE_FIELDS or field in declared:
+            continue
+        if field in RESERVED_FIELDS:
+            raise Invalid(f"Cannot set '{field}' -- llpm fills it in itself.")
+        own = f" It declares: {', '.join(declared)}." if declared else ""
+        raise Invalid(
+            f"Unknown field '{field}'. llpm's own are: {', '.join(sorted(SETTABLE_FIELDS))}. "
+            f"To keep a field of the board's own, declare it in the [fields] section of the "
+            f"board's settings ('llpm config' says where they are).{own}"
+        )
+
     ref, fm, body = read_ticket(store, ticket_id)
 
     # A mirrored ticket's title and parent are the tracker's (FEAT-017).
@@ -1600,7 +1734,9 @@ def set_fields(
                 )
 
     changes = [
-        {"field": field, "value": _coerce_field(store, field, value),
+        {"field": field,
+         "value": (_coerce_own_field(field, value, declared[field]) if field in declared
+                   else _coerce_field(store, field, value)),
          "previous": fm.get(field)}
         for field, value in fields.items()
     ]

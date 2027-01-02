@@ -578,10 +578,12 @@ class TestDispatchProblems:
         assert problems == [c for c in parser.DISPATCH_PROBLEMS if c in problems]
 
     def test_every_code_it_can_report_has_a_legend_line(self):
-        # "card" and "open-children" are the codes the service adds (it knows
-        # the board; this function sees a single ticket): FEAT-018, TASK-027.
+        # "card", "open-children" and "undeclared-field" are the codes the
+        # service adds (it knows the board; this function sees a single
+        # ticket): FEAT-018, TASK-027, TASK-026.
         assert set(parser.DISPATCH_PROBLEMS) == {
-            "card", "open-children", "no-ac", "no-effort", "requires-human", "no-tier"}
+            "card", "open-children", "no-ac", "no-effort", "requires-human", "no-tier",
+            "undeclared-field"}
         assert all(parser.DISPATCH_PROBLEMS.values())
 
     def test_a_ticket_straight_from_the_template_is_not_dispatchable(self, docs_root):
