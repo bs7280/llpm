@@ -66,6 +66,31 @@ already the same writes nothing. The same call is
 `PUT /<board>/tickets/<id>/body` (`{"body": "..."}`) over HTTP and the
 `set_body` tool over MCP.
 
+## Several tickets in one call
+
+`status`, `set` and `archive` take several ids:
+
+```bash
+llpm set TASK-001 TASK-002 TASK-003 tags=aged     # ids, then field=value
+llpm status TASK-001 TASK-002 TASK-003 complete   # ids, then the status
+llpm status TASK-001 TASK-002 review --awaiting human-verify
+llpm archive TASK-001 TASK-002 TASK-003
+```
+
+Every id and value is checked before anything is written: one unknown id or bad
+value changes nothing, and the error names it. With options, write them after
+the status.
+
+On a vault board `set` and `status` still read each ticket, then write them all
+in one `POST /api/v1/notes:batch`, which is one vault commit (up to 500
+tickets a batch). A vault without that route gets one write per ticket.
+`archive` moves one ticket at a time, because the vault has no batch move; each
+move takes the vault a few seconds, so archiving many is still slow.
+
+A check cannot cover a failure during the writing itself (the vault dropping
+out, or an outside tracker refusing the third card of five). The error then
+says what was already changed.
+
 ## A ticket out to a file and back (`export` / `import`)
 
 A worker that has only file tools can still work a ticket: write it out, let
@@ -186,6 +211,30 @@ types it does not name keep their default.
 
 The HTTP API takes the same filters (`GET /<board>/tickets?ready=true&type=task&tier=light`,
 `GET /<board>/next?type=task`), as do the MCP tools `list_tickets` and `next_tickets`.
+
+## Review queues: filtering `llpm list`
+
+Tickets in review wait on different people, so each queue is one call:
+
+```bash
+llpm list --status review --awaiting human-verify   # waiting on someone to try it
+llpm list --awaiting reviewer,human-answer          # several values
+llpm list --parent FEAT-020                         # a feature's or epic's children
+llpm list --awaiting human-verify --older-than 14   # untouched for more than 14 days
+```
+
+- `--awaiting` takes `reviewer`, `push`, `deploy`, `human-verify` or
+  `human-answer`; anything else is refused. A ticket in review that names
+  nothing counts as waiting on `reviewer`.
+- `--status` matches the derived status: `--status blocked` finds the blocked
+  tickets, and `--status open` never includes one. `--stored-status` filters on
+  what a ticket is stored as, whatever blocks it, so `--status blocked
+  --stored-status review` is the review tickets something blocks.
+- `--older-than DAYS` compares the `updated` date: 14 means at least 15 days ago.
+
+The filters combine with each other and with `--type`, `--tier` and `--ready`,
+work with `--json`, and are query parameters over HTTP
+(`GET /<board>/tickets?awaiting=human-verify&older_than=14`).
 
 ## Board settings (`llpm config`)
 

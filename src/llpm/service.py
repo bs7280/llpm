@@ -651,6 +651,42 @@ def _check_tier(tier: str | None) -> None:
         )
 
 
+# -- Review-queue filters (TASK-022) -----------------------------------------
+
+def check_queue_filters(awaiting: str | None, older_than: int | None) -> list[str]:
+    """Check a listing's ``awaiting`` (one value or several, comma-separated)
+    and ``older_than`` (days) before a board is loaded; the awaiting values."""
+    values = _as_list(awaiting)
+    if awaiting is not None and (
+        not values or any(v not in parser.VALID_AWAITING for v in values)
+    ):
+        unknown = ", ".join(v for v in values if v not in parser.VALID_AWAITING)
+        raise Invalid(
+            f"Invalid awaiting '{unknown or awaiting}'. Must be one of: "
+            f"{', '.join(sorted(parser.VALID_AWAITING))}"
+        )
+    if older_than is not None and older_than < 0:
+        raise Invalid(f"Invalid older_than '{older_than}'. Must be 0 or more days.")
+    return values
+
+
+def _waits_for(ticket: dict) -> str | None:
+    """What a ticket waits on. A ticket in review that names nothing waits for
+    a reviewer (FEAT-012)."""
+    if ticket["awaiting"]:
+        return ticket["awaiting"]
+    return "reviewer" if ticket["status"] == "review" else None
+
+
+def _updated_before(ticket: dict, cutoff: int) -> bool:
+    """True when ``updated`` is before the day with ordinal ``cutoff``. A
+    ticket with no readable date is not known to be old."""
+    try:
+        return date.fromisoformat(str(ticket["updated"])[:10]).toordinal() < cutoff
+    except ValueError:
+        return False
+
+
 def filter_tickets(
     tickets: list[dict],
     *,
@@ -659,11 +695,20 @@ def filter_tickets(
     parent: str | None = None,
     tier: str | None = None,
     fields: list[str] | None = None,
+    stored_status: str | None = None,
+    awaiting: str | None = None,
+    older_than: int | None = None,
+    today: str | None = None,
 ) -> list[dict]:
     """Filter and trim an already-loaded board. Pure -- no store access.
 
     ``status`` matches the *effective* status, so ``status=blocked`` finds
-    tickets whose stored status is something else. ``type`` is one ticket type
+    tickets whose stored status is something else, and ``status=open`` never
+    includes a blocked ticket: callers rely on open meaning workable.
+    ``stored_status`` is its own filter on what the ticket is stored as
+    (TASK-022), so ``status=blocked, stored_status=review`` is the review
+    tickets something blocks. ``awaiting`` and
+    ``older_than`` are ``check_queue_filters``'s. ``type`` is one ticket type
     or several comma-separated. ``tier`` keeps tickets tagged for that model
     tier and untagged ones, which any tier may take. ``fields`` trims each entry
     to the named keys (token cost is the point: a listing is often read by an
@@ -671,11 +716,26 @@ def filter_tickets(
     """
     check_fields(fields)
     _check_tier(tier)
+    if stored_status is not None and stored_status not in parser.VALID_STATUSES:
+        raise Invalid(
+            f"Invalid stored status: '{stored_status}'. Must be one of: "
+            f"{', '.join(sorted(parser.VALID_STATUSES))} ('blocked' is derived, never stored)"
+        )
     types = _as_list(type)
+    waiting = check_queue_filters(awaiting, older_than)
+    cutoff = None
+    if older_than is not None:
+        cutoff = date.fromisoformat(today or _today()).toordinal() - older_than
 
     results = []
     for t in tickets:
         if status and t["effective_status"] != status:
+            continue
+        if stored_status and t["status"] != stored_status:
+            continue
+        if waiting and _waits_for(t) not in waiting:
+            continue
+        if cutoff is not None and not _updated_before(t, cutoff):
             continue
         if types and t["type"] not in types:
             continue
@@ -700,6 +760,10 @@ def list_tickets(
     ready: bool = False,
     include_archive: bool = False,
     fields: list[str] | None = None,
+    awaiting: str | None = None,
+    older_than: int | None = None,
+    today: str | None = None,
+    stored_status: str | None = None,
 ) -> list[dict]:
     """The listing behind ``llpm list --json`` and ``GET /{repo}/tickets``.
 
@@ -713,14 +777,18 @@ def list_tickets(
         known = known | frozenset(declared_fields(store))
     check_fields(fields, known)
     _check_tier(tier)
+    check_queue_filters(awaiting, older_than)
     if ready:
         if status and status != "open":
             raise Invalid(f"A ready ticket is an open one: ready and status '{status}' "
                           f"cannot be combined.")
-        found = ready_tickets(store, type=type, parent=parent, tier=tier)
+        found = ready_tickets(store, type=type, parent=parent, tier=tier,
+                              awaiting=awaiting, older_than=older_than, today=today)
     else:
         board = load_board(store, include_archive=include_archive)
-        found = filter_tickets(board, status=status, type=type, parent=parent, tier=tier)
+        found = filter_tickets(board, status=status, type=type, parent=parent, tier=tier,
+                               stored_status=stored_status, awaiting=awaiting,
+                               older_than=older_than, today=today)
     if fields is not None:
         found = [{f: t[f] for f in fields if f in t} for t in found]
     return found
@@ -928,13 +996,16 @@ def _ready_and_cards(
     type: str | None = None,
     parent: str | None = None,
     tier: str | None = None,
+    **queue,
 ) -> tuple[list[dict], int]:
-    """The ready tickets, and how many open cards were passed over."""
+    """The ready tickets, and how many open cards were passed over. ``queue``
+    is ``filter_tickets``'s ``awaiting`` / ``older_than`` / ``today``."""
     declared = declared_fields(store)
     board = load_board(store, declared=declared)
     by_id = {str(t["id"]).upper(): t for t in board if t.get("id")}
     ready, cards_open = [], 0
-    for entry in filter_tickets(board, status="open", type=type, parent=parent, tier=tier):
+    for entry in filter_tickets(board, status="open", type=type, parent=parent, tier=tier,
+                                **queue):
         if is_card(store, entry):
             cards_open += 1  # the work is the tickets below a card (FEAT-018)
             continue
@@ -955,6 +1026,9 @@ def ready_tickets(
     type: str | None = None,
     parent: str | None = None,
     tier: str | None = None,
+    awaiting: str | None = None,
+    older_than: int | None = None,
+    today: str | None = None,
 ) -> list[dict]:
     """Every ticket that could be worked on now -- ``llpm list --ready``.
 
@@ -968,7 +1042,8 @@ def ready_tickets(
     filters -- ``problems`` needs a body and a board listing carries none.
     """
     headings, _hold_back = dispatch_settings(store)
-    return _ready_and_cards(store, headings, type=type, parent=parent, tier=tier)[0]
+    return _ready_and_cards(store, headings, type=type, parent=parent, tier=tier,
+                            awaiting=awaiting, older_than=older_than, today=today)[0]
 
 
 def next_report(
@@ -1062,6 +1137,30 @@ def _merge_commits(existing: list[str], new_shas: list[str]) -> list[str]:
     return merged
 
 
+def _check_status(status: str, awaiting: str | None) -> None:
+    """The values ``set_status`` accepts, checkable before any ticket is read."""
+    if status not in parser.VALID_STATUSES:
+        raise Invalid(
+            f"Invalid status: '{status}'. Must be one of: "
+            f"{', '.join(sorted(parser.VALID_STATUSES))}"
+        )
+
+    # awaiting: -- review-queue discriminator (FEAT-012). Only meaningful
+    # alongside a transition INTO review -- error loudly otherwise rather
+    # than silently accepting a value that would have no effect.
+    if awaiting is not None:
+        if status != "review":
+            raise Invalid(
+                f"--awaiting is only valid when the target status is "
+                f"'review' (got '{status}')."
+            )
+        if awaiting not in parser.VALID_AWAITING:
+            raise Invalid(
+                f"Invalid awaiting '{awaiting}'. Must be one of: "
+                f"{', '.join(sorted(parser.VALID_AWAITING))}"
+            )
+
+
 def set_status(
     store: TicketStore,
     ticket_id: str,
@@ -1098,26 +1197,7 @@ def set_status(
     ``awaiting`` value llpm's rules reject, with the message text the CLI has
     always printed.
     """
-    if status not in parser.VALID_STATUSES:
-        raise Invalid(
-            f"Invalid status: '{status}'. Must be one of: "
-            f"{', '.join(sorted(parser.VALID_STATUSES))}"
-        )
-
-    # awaiting: -- review-queue discriminator (FEAT-012). Only meaningful
-    # alongside a transition INTO review -- error loudly otherwise rather
-    # than silently accepting a value that would have no effect.
-    if awaiting is not None:
-        if status != "review":
-            raise Invalid(
-                f"--awaiting is only valid when the target status is "
-                f"'review' (got '{status}')."
-            )
-        if awaiting not in parser.VALID_AWAITING:
-            raise Invalid(
-                f"Invalid awaiting '{awaiting}'. Must be one of: "
-                f"{', '.join(sorted(parser.VALID_AWAITING))}"
-            )
+    _check_status(status, awaiting)
 
     ref, fm, body = read_ticket(store, ticket_id)
     previous_status = fm["status"]
@@ -1769,6 +1849,186 @@ def set_fields(
     if include_ticket:
         result["ticket"] = ticket_dict(store, ref, fm, body=body)
     return result
+
+
+# -- Several tickets in one call (TASK-030) ----------------------------------
+
+class _HeldWrites:
+    """A store whose writes wait for ``flush``, so the one-ticket functions can
+    run over many tickets: one that refuses leaves nothing written, and the
+    store gets them all in one ``write_many``. Reads are kept, so a ticket
+    checked first and changed afterwards is still read once."""
+
+    def __init__(self, store: TicketStore) -> None:
+        self._store = store
+        self._reads: dict[str, tuple | None] = {}
+        self._exists: dict[str, bool] = {}
+        self._held: list[tuple[Path, dict, str]] = []
+
+    def __getattr__(self, name: str):
+        return getattr(self._store, name)
+
+    def read(self, ticket_id: str):
+        key = ticket_id.upper()
+        if key not in self._reads:
+            try:
+                self._reads[key] = self._store.read(ticket_id)
+            except (ValueError, yaml.YAMLError) as e:
+                raise Invalid(f"Could not read ticket '{ticket_id}': {e}") from e
+        found = self._reads[key]
+        if found is None:
+            return None
+        ref, fm, body = found
+        return ref, dict(fm), body  # the callers edit the frontmatter in place
+
+    def exists(self, ticket_id: str) -> bool:
+        # One `parent=` value is checked once, not once per ticket.
+        if ticket_id not in self._exists:
+            self._exists[ticket_id] = self._store.exists(ticket_id)
+        return self._exists[ticket_id]
+
+    def write(self, ref: Path, fm: dict, body: str) -> None:
+        self._held.append((ref, fm, body))
+
+    def flush(self) -> None:
+        held, self._held = self._held, []
+        if not held:
+            return
+        write_many = getattr(self._store, "write_many", None)
+        if write_many is not None:
+            write_many(held)
+        else:
+            for ref, fm, body in held:
+                self._store.write(ref, fm, body)
+
+
+def set_status_many(
+    store: TicketStore,
+    ticket_ids: list[str],
+    status: str,
+    *,
+    awaiting: str | None = None,
+    commits: dict[str, list[str]] | None = None,
+    today: str | None = None,
+    note: str | None = None,
+) -> list[dict]:
+    """``set_status`` over several tickets with one store write.
+
+    ``commits`` maps a requested id to the SHAs to record on that ticket. Every
+    id and value is checked before anything is written or any tracker is told.
+    A tracker takes one call per ticket, so one that refuses partway has already
+    moved the earlier ones: those are written and the error names them.
+
+    Returns ``set_status``'s answers, one per distinct ticket.
+    """
+    _check_status(status, awaiting)
+    held = _HeldWrites(store)
+
+    wanted: dict[str, list[str]] = {}  # ticket id -> its commits
+    for ticket_id in ticket_ids:
+        _ref, fm, _body = read_ticket(held, ticket_id)
+        tracker = _owning_tracker(held, fm, "its status")
+        if tracker is not None:
+            _tracker_call(tracker.to_tracker_status, status, awaiting)
+        elif note is not None:
+            raise Invalid(
+                f"--note is only valid on a ticket mirrored from an outside tracker, "
+                f"and {fm['id']} is not one."
+            )
+        wanted.setdefault(str(fm["id"]), []).extend((commits or {}).get(ticket_id, []))
+
+    results: list[dict] = []
+    for ticket_id, shas in wanted.items():
+        try:
+            results.append(set_status(
+                held, ticket_id, status, awaiting=awaiting, commits=shas,
+                today=today, note=note,
+            ))
+        except TrackerRefused as e:
+            if not results:
+                raise
+            held.flush()
+            done = ", ".join(r["id"] for r in results)
+            raise TrackerRefused(
+                f"{ticket_id}: {e.__cause__}. The tracker had already accepted {done}, "
+                f"so those were changed; {ticket_id} and any after it were not."
+            ) from e
+    held.flush()
+    return results
+
+
+def set_fields_many(
+    store: TicketStore,
+    ticket_ids: list[str],
+    fields: dict,
+    *,
+    today: str | None = None,
+) -> list[dict]:
+    """``set_fields`` with the same values over several tickets, one store
+    write. One unknown id or refused value changes nothing."""
+    held = _HeldWrites(store)
+    results: dict[str, dict] = {}
+    for ticket_id in ticket_ids:
+        _ref, fm, _body = read_ticket(held, ticket_id)
+        if str(fm["id"]) not in results:
+            results[str(fm["id"])] = set_fields(held, str(fm["id"]), fields, today=today)
+
+    # A title that carries a handle would give it to every ticket named.
+    tracker = tracker_of(store)
+    if len(results) > 1 and "title" in fields and tracker is not None:
+        aliases = tracker.aliases_for(str(fields["title"]))
+        if aliases:
+            raise Conflict(
+                f"That title would give {', '.join(results)} the same handle, "
+                f"'{aliases[0]}'. Nothing was changed."
+            )
+    held.flush()
+    return list(results.values())
+
+
+def archive_many(store: TicketStore, ticket_ids: list[str]) -> list[dict]:
+    """Archive several tickets. All are checked, from one board load, before
+    the first is moved. The store moves one ticket at a time.
+
+    Returns ``[{"id", "name"}]``; ``name`` is the ticket's file or note name.
+    """
+    _begin_read_scope(store)
+    board: dict[str, tuple[Path, dict]] = {}
+    for ref, fm in parser.load_all_tickets(store, include_archive=True):
+        key = str(fm.get("id", "")).upper()
+        if key not in board or "archive" not in ref.parts:
+            board[key] = (ref, fm)
+
+    wanted: dict[str, Path] = {}
+    for ticket_id in ticket_ids:
+        hit = board.get(ticket_id.upper())
+        if hit is None:  # an alias, an unknown id or an unreadable ticket
+            try:
+                ref, fm, _body = read_ticket(store, ticket_id)
+            except (ValueError, yaml.YAMLError) as e:
+                raise Invalid(f"Could not read ticket '{ticket_id}': {e}") from e
+        else:
+            ref, fm = hit
+        if "archive" in ref.parts:
+            raise Invalid(f"{fm['id']} is already archived. Nothing was archived.")
+        if fm.get("status") not in parser.RESOLVED_STATUSES:
+            raise Invalid(
+                f"{fm['id']} is '{fm.get('status')}'. Only complete or closed tickets "
+                f"can be archived. Nothing was archived."
+            )
+        wanted[str(fm["id"])] = ref
+
+    done: list[dict] = []
+    for ticket_id, ref in wanted.items():
+        try:
+            store.archive(ref)
+        except Exception as e:
+            before = ", ".join(d["id"] for d in done) or "none"
+            raise ServiceError(
+                f"Archiving {ticket_id} failed: {e}. Already archived: {before}."
+            ) from e
+        done.append({"id": ticket_id, "name": ref.name})
+    return done
 
 
 # -- Replacing a body (TASK-028) ---------------------------------------------

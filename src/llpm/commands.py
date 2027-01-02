@@ -378,6 +378,41 @@ def _harvest_commits(ticket_id: str) -> list[str]:
     return shas[::-1]
 
 
+def _harvest_commits_many(ticket_ids: list[str]) -> dict[str, list[str]]:
+    """``_harvest_commits`` for several tickets with one ``git log``
+    (TASK-030): ``{id: SHAs}``."""
+    found: dict[str, list[str]] = {ticket_id: [] for ticket_id in ticket_ids}
+    try:
+        result = subprocess.run(
+            ["git", "log", "--all", "--format=%H%x1f%s",
+             *(f"--grep={ticket_id.upper()}" for ticket_id in ticket_ids)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return found
+    if result.returncode != 0:
+        return found
+    patterns = {
+        ticket_id: re.compile(rf"(?<![A-Za-z0-9-]){re.escape(ticket_id.upper())}(?![0-9])")
+        for ticket_id in ticket_ids
+    }
+    for line in reversed(result.stdout.splitlines()):  # oldest first
+        sha, separator, subject = line.strip().partition("\x1f")
+        if not separator:
+            continue
+        for ticket_id, pattern in patterns.items():
+            if pattern.search(subject):
+                found[ticket_id].append(sha)
+    return found
+
+
+def _ids(value) -> list[str]:
+    """The ticket ids argv gave: one string, or several (TASK-030)."""
+    return [value] if isinstance(value, str) else list(value or [])
+
+
 @contextmanager
 def _cli_errors():
     """Render any service error the CLI way: one ``Error: …`` line, exit 1.
@@ -466,6 +501,10 @@ def cmd_list(args) -> None:
     # The board is loaded whole (filtering is pure, and children resolve against
     # every ticket), so an empty board is still distinguishable from filters
     # that matched nothing -- two different messages in the table view.
+    awaiting = getattr(args, "awaiting", None)
+    older_than = getattr(args, "older_than", None)
+    with _cli_errors():  # a typo costs no board load
+        service.check_queue_filters(awaiting, older_than)
     with _cli_errors():
         board = service.load_board(
             store, include_archive=getattr(args, "include_archived", False)
@@ -476,6 +515,10 @@ def cmd_list(args) -> None:
             type=getattr(args, "type", None),
             parent=getattr(args, "parent", None),
             tier=getattr(args, "tier", None),
+            stored_status=getattr(args, "stored_status", None),
+            awaiting=awaiting,
+            older_than=older_than,
+            today=_today(),
         )
 
     if use_json:
@@ -510,6 +553,9 @@ def _list_ready(store: TicketStore, args, use_json: bool) -> None:
             type=getattr(args, "type", None),
             parent=getattr(args, "parent", None),
             tier=getattr(args, "tier", None),
+            awaiting=getattr(args, "awaiting", None),
+            older_than=getattr(args, "older_than", None),
+            today=_today(),
         )
     if use_json:
         _json_out(ready)
@@ -782,22 +828,31 @@ def cmd_status(args) -> None:
     new_status = args.new_status
     explicit = list(getattr(args, "commit", None) or [])
     auto_harvest = new_status in ("review", "complete")
-    harvested = _harvest_commits(args.ticket_id.upper()) if auto_harvest else []
+    ticket_ids = _ids(args.ticket_id)
+    options = dict(
+        awaiting=getattr(args, "awaiting", None),
+        today=_today(),
+        note=getattr(args, "note", None),
+    )
 
-    with _cli_errors():
-        result = service.set_status(
-            store,
-            args.ticket_id,
-            new_status,
-            awaiting=getattr(args, "awaiting", None),
-            commits=harvested + explicit,
-            today=_today(),
-            note=getattr(args, "note", None),
-        )
+    if len(ticket_ids) == 1:
+        harvested = _harvest_commits(ticket_ids[0].upper()) if auto_harvest else []
+        with _cli_errors():
+            results = [service.set_status(
+                store, ticket_ids[0], new_status, commits=harvested + explicit, **options
+            )]
+    else:
+        harvested = _harvest_commits_many(ticket_ids) if auto_harvest else {}
+        commits = {t: harvested.get(t, []) + explicit for t in ticket_ids}
+        with _cli_errors():
+            results = service.set_status_many(
+                store, ticket_ids, new_status, commits=commits, **options
+            )
 
-    print(f"{result['id']}: {result['previous_status']} -> {result['status']}")
-    if result["commits_captured"]:
-        print(f"Captured {result['commits_captured']} commit(s) -> commits[]")
+    for result in results:
+        print(f"{result['id']}: {result['previous_status']} -> {result['status']}")
+        if result["commits_captured"]:
+            print(f"Captured {result['commits_captured']} commit(s) -> commits[]")
 
 
 def cmd_pull(args) -> None:
@@ -910,8 +965,13 @@ def cmd_set(args) -> None:
     """
     store, docs_root = _resolve_store_and_root(args)
 
+    # Anything before the first field=value is another ticket id (TASK-030).
+    ticket_ids, assignments = _ids(args.ticket_id), list(args.assignments)
+    while any("=" in a for a in assignments) and "=" not in assignments[0]:
+        ticket_ids.append(assignments.pop(0))
+
     fields = {}
-    for assignment in args.assignments:
+    for assignment in assignments:
         if "=" not in assignment:
             # Legacy single-field syntax: llpm set ID field value
             print(f"Error: Use field=value syntax (e.g., 'priority=high').", file=sys.stderr)
@@ -920,11 +980,15 @@ def cmd_set(args) -> None:
         fields[field.strip()] = value.strip()
 
     with _cli_errors():
-        result = service.set_fields(store, args.ticket_id, fields, today=_today())
+        if len(ticket_ids) == 1:
+            results = [service.set_fields(store, ticket_ids[0], fields, today=_today())]
+        else:
+            results = service.set_fields_many(store, ticket_ids, fields, today=_today())
 
-    for change in result["changes"]:
-        print(f"{result['id']}: {change['field']} = {change['value']} "
-              f"(was {change['previous']})")
+    for result in results:
+        for change in result["changes"]:
+            print(f"{result['id']}: {change['field']} = {change['value']} "
+                  f"(was {change['previous']})")
 
 
 def cmd_body(args) -> None:
@@ -1358,8 +1422,18 @@ def cmd_archive(args) -> None:
             store.archive(path)
         print(f"Archived {len(to_archive)} ticket(s).")
     else:
-        ticket_id = args.ticket_id
-        path, fm, body = _require_ticket(store, ticket_id)
+        ticket_ids = _ids(args.ticket_id)
+        if not ticket_ids:
+            print("Error: Name the ticket(s) to archive, or use --all.", file=sys.stderr)
+            raise SystemExit(1)
+        if len(ticket_ids) > 1:
+            with _cli_errors():
+                archived = service.archive_many(store, ticket_ids)
+            for item in archived:
+                print(f"Archived {item['id']} -> tickets/archive/{item['name']}")
+            return
+
+        path, fm, body = _require_ticket(store, ticket_ids[0])
 
         if fm.get("status") not in parser.RESOLVED_STATUSES:
             print(f"Error: {fm['id']} is '{fm['status']}'. Only complete or closed tickets can be archived.", file=sys.stderr)

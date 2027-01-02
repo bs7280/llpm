@@ -52,7 +52,11 @@ class TestListTickets:
     def test_status_filter_matches_effective_status(self, store):
         # TASK-001's stored status is 'open'; FEAT-002 blocks it.
         assert ids(service.list_tickets(store, status="blocked")) == ["TASK-001"]
+        # ...so it is not among the open ones: open means workable.
         assert ids(service.list_tickets(store, status="open")) == []
+        assert ids(service.list_tickets(store, status="open", ready=True)) == []
+        # What it is stored as is its own filter (TASK-022).
+        assert ids(service.list_tickets(store, stored_status="open", type="task")) == ["TASK-001"]
 
     def test_type_filter(self, store):
         assert ids(service.list_tickets(store, type="feature")) == ["FEAT-001", "FEAT-002"]
