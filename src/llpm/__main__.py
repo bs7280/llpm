@@ -312,6 +312,56 @@ def _build_parser():
     p_set.add_argument("ticket_id", help="Ticket ID")
     p_set.add_argument("assignments", nargs="+", help="Field assignments (e.g., priority=high effort=large)")
 
+    # -- body --
+    p_body = subparsers.add_parser(
+        "body",
+        description=(
+            "Replace a ticket's whole markdown body, from --file or stdin. The "
+            "frontmatter is kept; only 'updated' changes. To edit what is there, "
+            "start from the 'body' key of 'llpm show <ID> --json' and send the "
+            "result back."
+        ),
+        help="Replace a ticket's body from a file or stdin",
+    )
+    p_body.add_argument("ticket_id", help="Ticket ID")
+    p_body.add_argument("--file", dest="body_file", metavar="PATH",
+                        help="File holding the new body (default: stdin)")
+
+    # -- export / import --
+    p_export = subparsers.add_parser(
+        "export",
+        description=(
+            "Write a ticket to a markdown file, frontmatter and body, so it can be "
+            "read and edited with ordinary file tools. With several IDs, "
+            "--children, or an existing folder as --to, one <ID>.md per ticket. "
+            "Existing files are overwritten. Send edits back with 'llpm import'."
+        ),
+        help="Write tickets out to files",
+    )
+    p_export.add_argument("ticket_ids", nargs="+", metavar="ID", help="Ticket ID(s)")
+    p_export.add_argument("--to", required=True, metavar="PATH", help="File, or folder")
+    p_export.add_argument("--children", action="store_true",
+                          help="Export the children of the named ticket(s) instead of them")
+
+    p_import = subparsers.add_parser(
+        "import",
+        description=(
+            "Read exported files back: each ticket's body is replaced by its "
+            "file's. The file's frontmatter is ignored -- a status or a field "
+            "changes by a command. 'import <ID> --from FILE' for one ticket, "
+            "'import --from DIR' for a folder. Refused, with nothing written, if "
+            "a ticket's body changed in the store since the export."
+        ),
+        help="Read exported files back onto their tickets",
+    )
+    p_import.add_argument("ticket_id", nargs="?", metavar="ID",
+                          help="Ticket ID (leave out to import a folder)")
+    p_import.add_argument("--from", required=True, dest="source", metavar="PATH",
+                          help="The exported file, or the folder")
+    p_import.add_argument("--force", action="store_true",
+                          help="Overwrite the store's body with an edited file's even if "
+                               "the store's changed since the export")
+
     # -- blocker --
     p_blocker = subparsers.add_parser(
         "blocker",
@@ -670,6 +720,9 @@ def _run(args, parser, subparsers) -> None:
         "detach": commands.cmd_detach,
         "cards": commands.cmd_cards,
         "set": commands.cmd_set,
+        "body": commands.cmd_body,
+        "export": commands.cmd_export,
+        "import": commands.cmd_import,
         "archive": commands.cmd_archive,
         "delete": commands.cmd_delete,
         "goals": commands.cmd_goals,

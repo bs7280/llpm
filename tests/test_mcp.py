@@ -119,7 +119,7 @@ class TestToolListing:
 
     EXPECTED = {
         "list_tickets", "next_tickets", "get_ticket", "create_ticket",
-        "set_status", "set_fields",
+        "set_status", "set_fields", "set_body",
         "blocker_add", "blocker_rm", "after_add", "after_rm",
         "waits_add", "waits_rm", "serves_add", "serves_rm",
     }

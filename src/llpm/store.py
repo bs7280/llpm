@@ -792,8 +792,12 @@ class MdTreeStore:
     def read(self, ticket_id: str) -> tuple[VaultRef, dict, str] | None:
         upper_id = ticket_id.upper()
 
-        # Try each active type stem
-        for sub_stem in _TYPE_STEMS.values():
+        # Try each active type stem, the one the ID's prefix names first: a miss
+        # is a request, and a FEAT- id is never found under `tasks`.
+        prefix = upper_id.partition("-")[0]
+        for _type, sub_stem in sorted(
+            _TYPE_STEMS.items(), key=lambda kv: _parser._prefix_for_type(kv[0]) != prefix
+        ):
             stem = f"{self._ns}.{sub_stem}.{upper_id}"
             content = self._get_raw(stem)
             if content is not None:
