@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import tomllib
 from datetime import date
 from importlib import resources as importlib_resources
 from pathlib import Path
@@ -154,6 +155,153 @@ def resolve_id(store: TicketStore, ticket_id: str) -> str:
     if len(hits) > 1:
         raise Invalid(f"'{ticket_id}' is an alias of more than one ticket: {', '.join(hits)}.")
     return hits[0] if hits else ticket_id
+
+
+# -- Board settings (TASK-023) ------------------------------------------------
+#
+# A board's settings live with the board: a note beside its tickets on a vault
+# board (``store.settings_ref``), whose frontmatter is the sections below. The
+# project's ``.llpm/config.toml`` (``store.local_config``, a path put there by
+# whoever built the store from a checkout) is the fallback, and on a local-dir
+# board the only source. ``[store]`` and ``[tracker]`` stay in the local file:
+# they say where the board is and name a key held on that machine.
+#
+# Every section a board may set, with each setting's default. Adding a section
+# is adding an entry here and reading it with ``board_settings``.
+BOARD_SETTINGS: dict[str, dict] = {
+    "intake": {"auto_approve": [], "require_goal": "warn"},
+    "dispatch": {
+        "criteria_heading": parser.DISPATCH_CRITERIA_HEADING,
+        "hold_back": list(parser.DISPATCH_HOLD_BACK),
+    },
+}
+
+
+def _in_force(section: str, key: str, found: dict):
+    """A setting's value: the board's, else the default. One whose default is
+    a table is filled in key by key, so naming a task's heading leaves a
+    feature's alone."""
+    default = BOARD_SETTINGS[section].get(key)
+    value = found.get(key, default)
+    if isinstance(default, dict) and isinstance(value, dict):
+        return {**default, **value}
+    return value
+
+
+def _settings_sections(data: dict, where: str) -> dict[str, dict]:
+    """The board sections of a parsed settings source. An empty key
+    (``intake:`` with nothing under it) counts as absent."""
+    sections = {}
+    for name in BOARD_SETTINGS:
+        section = data.get(name)
+        if section is None:
+            continue
+        if not isinstance(section, dict):
+            raise Invalid(f"'{name}' in {where} must be a table of settings, got {section!r}.")
+        sections[name] = section
+    return sections
+
+
+def _note_settings(store: TicketStore) -> dict[str, dict] | None:
+    """The settings note's sections, or None when the board has no note."""
+    ref = getattr(store, "settings_ref", None)
+    text = store.read_settings() if ref else None
+    if text is None:
+        return None
+    try:
+        data, _body = parser.parse_text(text, source=ref)
+    except (ValueError, yaml.YAMLError) as e:
+        # Loud, like a broken config.toml: running on without the board's
+        # policy is worse than stopping.
+        raise Invalid(f"Could not read the board's settings note {ref}: {e}") from e
+    return _settings_sections(data, ref)
+
+
+def _local_settings(store: TicketStore) -> dict[str, dict]:
+    path = getattr(store, "local_config", None)
+    if path is None:
+        return {}
+    try:
+        data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:  # TOMLDecodeError is a ValueError
+        raise Invalid(f"Could not read {path}: {e}") from e
+    return _settings_sections(data, str(path))
+
+
+def board_settings(store: TicketStore, section: str) -> dict:
+    """One section of the board's settings, defaults filled in.
+
+    Read afresh on every call and never cached, so a server that lives for
+    weeks follows an edit at once (TASK-021 was that mistake). A section is
+    taken whole: where the note has it, the local file's copy is not read.
+    """
+    found = (_note_settings(store) or {}).get(section)
+    if found is None:
+        found = _local_settings(store).get(section) or {}
+    return {key: _in_force(section, key, found) for key in {**BOARD_SETTINGS[section], **found}}
+
+
+def describe_settings(store: TicketStore) -> dict:
+    """Every setting in force and where it came from -- ``llpm config``.
+
+    ``source`` is ``note``, ``local`` or ``default``. ``known`` is False for a
+    key llpm has no such setting for (a typo, usually): shown, and ignored."""
+    note, local = _note_settings(store), _local_settings(store)
+    settings, shadowed = [], []
+    for section, defaults in BOARD_SETTINGS.items():
+        source = "note" if section in (note or {}) else "local"
+        found = (note or {}).get(section, local.get(section, {}))
+        if source == "note" and section in local:
+            shadowed.append(section)
+        for key in [*defaults, *(k for k in found if k not in defaults)]:
+            settings.append({
+                "section": section,
+                "key": key,
+                "value": _in_force(section, key, found),
+                "source": source if key in found else "default",
+                "known": key in defaults,
+            })
+    path = getattr(store, "local_config", None)
+    return {
+        "note": getattr(store, "settings_ref", None),
+        "note_exists": note is not None,
+        "local_file": str(path) if path else None,
+        "shadowed": shadowed,
+        "settings": settings,
+    }
+
+
+_SETTINGS_NOTE_BODY = """
+# Board settings
+
+llpm reads this note's frontmatter: the CLI, the HTTP API and both MCP
+transports all follow it, and an edit here takes effect on the next call.
+`llpm config` prints what is in force.
+"""
+
+
+def push_settings(store: TicketStore) -> dict:
+    """Copy the local file's board sections into the board's settings note,
+    once -- ``llpm config push``. A note that exists is never overwritten."""
+    ref = getattr(store, "settings_ref", None)
+    if ref is None:
+        raise Invalid(
+            "This board is a local directory: its settings are the project's "
+            ".llpm/config.toml, and there is no note to push them to."
+        )
+    sections = _local_settings(store)
+    if not sections:
+        known = ", ".join(f"[{name}]" for name in BOARD_SETTINGS)
+        raise Invalid(f"The local config file has no board settings to push ({known}).")
+    try:
+        store.create_settings(parser.serialize_document(sections, _SETTINGS_NOTE_BODY))
+    except FileExistsError as e:
+        raise Conflict(
+            f"The board already has a settings note, {ref}. Edit it there; nothing was changed."
+        ) from e
+    return {"note": ref, "sections": list(sections)}
 
 
 # -- Ticket serialization ----------------------------------------------------
@@ -388,7 +536,7 @@ def load_board(store: TicketStore, *, include_archive: bool = False) -> list[dic
     return dicts
 
 
-def check_fields(fields: list[str] | None) -> None:
+def check_fields(fields: list[str] | None, known: frozenset[str] = TICKET_FIELDS) -> None:
     """Reject a ``fields=`` selection naming something a listing doesn't carry.
 
     Separate from the filtering so callers can fail a typo *before* loading a
@@ -397,11 +545,19 @@ def check_fields(fields: list[str] | None) -> None:
     """
     if fields is None:
         return
-    unknown = [f for f in fields if f not in TICKET_FIELDS]
+    unknown = [f for f in fields if f not in known]
     if unknown:
         raise Invalid(
             f"Unknown field(s): {', '.join(unknown)}. "
-            f"Known fields: {', '.join(sorted(TICKET_FIELDS))}"
+            f"Known fields: {', '.join(sorted(known))}"
+        )
+
+
+def _check_tier(tier: str | None) -> None:
+    if tier is not None and tier not in parser.VALID_MODEL_TIERS:
+        raise Invalid(
+            f"Invalid model_tier: '{tier}'. Must be one of: "
+            f"{', '.join(sorted(parser.VALID_MODEL_TIERS))}"
         )
 
 
@@ -411,22 +567,29 @@ def filter_tickets(
     status: str | None = None,
     type: str | None = None,
     parent: str | None = None,
+    tier: str | None = None,
     fields: list[str] | None = None,
 ) -> list[dict]:
     """Filter and trim an already-loaded board. Pure -- no store access.
 
     ``status`` matches the *effective* status, so ``status=blocked`` finds
-    tickets whose stored status is something else. ``fields`` trims each entry
+    tickets whose stored status is something else. ``type`` is one ticket type
+    or several comma-separated. ``tier`` keeps tickets tagged for that model
+    tier and untagged ones, which any tier may take. ``fields`` trims each entry
     to the named keys (token cost is the point: a listing is often read by an
     agent that only wants ids and titles).
     """
     check_fields(fields)
+    _check_tier(tier)
+    types = _as_list(type)
 
     results = []
     for t in tickets:
         if status and t["effective_status"] != status:
             continue
-        if type and t["type"] != type:
+        if types and t["type"] not in types:
+            continue
+        if tier is not None and t["model_tier"] not in (None, tier):
             continue
         if parent and str(t["parent"] or "").upper() != parent.upper():
             continue
@@ -443,13 +606,31 @@ def list_tickets(
     status: str | None = None,
     type: str | None = None,
     parent: str | None = None,
+    tier: str | None = None,
+    ready: bool = False,
     include_archive: bool = False,
     fields: list[str] | None = None,
 ) -> list[dict]:
-    """The listing behind ``llpm list --json`` and ``GET /{repo}/tickets``."""
-    check_fields(fields)  # before the board load, so a typo costs nothing
+    """The listing behind ``llpm list --json`` and ``GET /{repo}/tickets``.
+
+    ``ready`` narrows it to what could be worked on now and adds ``problems``
+    and ``after_satisfied`` to each entry (``ready_tickets``). Those need one
+    body read per ready ticket; without it a listing reads no bodies.
+    """
+    # Before the board load, so a typo costs nothing.
+    check_fields(fields, TICKET_FIELDS | READY_FIELDS if ready else TICKET_FIELDS)
+    _check_tier(tier)
+    if ready:
+        if status and status != "open":
+            raise Invalid(f"A ready ticket is an open one: ready and status '{status}' "
+                          f"cannot be combined.")
+        found = ready_tickets(store, type=type, parent=parent, tier=tier)
+        if fields is not None:
+            found = [{f: t[f] for f in fields} for t in found]
+        return found
     board = load_board(store, include_archive=include_archive)
-    return filter_tickets(board, status=status, type=type, parent=parent, fields=fields)
+    return filter_tickets(board, status=status, type=type, parent=parent, tier=tier,
+                          fields=fields)
 
 
 def read_ticket(store: TicketStore, ticket_id: str) -> tuple[Path, dict, str]:
@@ -490,6 +671,30 @@ def list_boards(store: TicketStore) -> list[str]:
 
 # -- Dispatch readiness (TASK-014) -------------------------------------------
 
+def dispatch_settings(store: TicketStore) -> tuple[dict[str, str], list[str]]:
+    """The board's ``[dispatch]`` settings (TASK-027), checked: the heading
+    each ticket type states its criteria under, and the ``lint`` codes that
+    keep a ticket out of ``llpm next``."""
+    settings = board_settings(store, "dispatch")
+    headings = settings["criteria_heading"]
+    if not isinstance(headings, dict) or not all(
+        isinstance(h, str) and h.strip() for h in headings.values()
+    ):
+        raise Invalid(
+            f"[dispatch] criteria_heading must map a ticket type to a heading, "
+            f"e.g. task = \"Done when\"; got {headings!r}."
+        )
+    hold_back = _as_list(settings["hold_back"])
+    known = [code for code in parser.DISPATCH_PROBLEMS if code != "card"]
+    unknown = [code for code in hold_back if code not in known]
+    if unknown:
+        raise Invalid(
+            f"Unknown reason(s) in [dispatch] hold_back: {', '.join(unknown)}. "
+            f"Known reasons: {', '.join(known)}"
+        )
+    return headings, hold_back
+
+
 # What ``lint_tickets(status=...)`` will filter on: every stored status plus
 # the derived one, because the filter runs against the *effective* status like
 # every other listing filter in llpm.
@@ -522,6 +727,8 @@ def lint_tickets(
             f"{', '.join(sorted(LINT_STATUSES))}"
         )
 
+    whole = load_board(store)
+    by_id = {str(t["id"]).upper(): t for t in whole if t.get("id")}
     if ids:
         candidates = []
         for ticket_id in ids:
@@ -529,7 +736,7 @@ def lint_tickets(
             effective, _blockers, _waits = _derive(store, fm)
             candidates.append((fm, body, effective))
     else:
-        board = filter_tickets(load_board(store), status=status)
+        board = filter_tickets(whole, status=status)
         candidates = []
         for entry in board:
             if is_card(store, entry):
@@ -537,11 +744,16 @@ def lint_tickets(
             _ref, fm, body = read_ticket(store, entry["id"])
             candidates.append((fm, body, entry["effective_status"]))
 
+    headings, _hold_back = dispatch_settings(store) if candidates else ({}, [])
     report = []
     for fm, body, effective in candidates:
         # A card named on purpose gets the one reason that matters: missing
         # criteria or a missing tier are not defects on something nobody dispatches.
-        problems = ["card"] if is_card(store, fm) else parser.dispatch_problems(fm, body)
+        if is_card(store, fm):
+            problems = ["card"]
+        else:
+            entry = by_id.get(str(fm.get("id")).upper()) or {}
+            problems = _board_problems(entry, by_id) + parser.dispatch_problems(fm, body, headings)
         if problems:
             report.append({
                 "id": fm.get("id"),
@@ -588,81 +800,129 @@ def _after_satisfied(
     return True
 
 
-def next_tickets(
-    store: TicketStore, *, tier: str | None = None, limit: int = 1
-) -> list[dict]:
-    """The tickets a worker should be handed next, best first.
+_FINISHED = ("complete", "closed")
 
-    The scheduler primitive the autonomous loop calls (``llpm-loop`` step 1).
+
+def _board_problems(entry: dict, by_id: dict[str, dict]) -> list[str]:
+    """The problems only the board can see, for one listing entry:
+    ``open-children`` when a ticket below it is not finished, so the work is
+    those tickets (an epic, or a feature split into tasks). A child that has
+    left the board (archived) counts as finished."""
+    for child in entry.get("children") or []:
+        below = by_id.get(str(child).upper())
+        if below is not None and below["status"] not in _FINISHED:
+            return ["open-children"]
+    return []
+
+
+# What a ready listing adds to each entry, beside ``TICKET_FIELDS``.
+READY_FIELDS = frozenset({"problems", "after_satisfied"})
+
+
+def _ready_and_cards(
+    store: TicketStore,
+    headings: dict[str, str],
+    *,
+    type: str | None = None,
+    parent: str | None = None,
+    tier: str | None = None,
+) -> tuple[list[dict], int]:
+    """The ready tickets, and how many open cards were passed over."""
+    board = load_board(store)
+    by_id = {str(t["id"]).upper(): t for t in board if t.get("id")}
+    ready, cards_open = [], 0
+    for entry in filter_tickets(board, status="open", type=type, parent=parent, tier=tier):
+        if is_card(store, entry):
+            cards_open += 1  # the work is the tickets below a card (FEAT-018)
+            continue
+        _ref, fm, body = read_ticket(store, entry["id"])
+        ready.append({
+            **entry,
+            "problems": _board_problems(entry, by_id)
+                        + parser.dispatch_problems(fm, body, headings),
+            "after_satisfied": _after_satisfied(store, entry, by_id),
+        })
+    return ready, cards_open
+
+
+def ready_tickets(
+    store: TicketStore,
+    *,
+    type: str | None = None,
+    parent: str | None = None,
+    tier: str | None = None,
+) -> list[dict]:
+    """Every ticket that could be worked on now -- ``llpm list --ready``.
+
+    Facts, with no opinion of llpm's: stored ``open``, nothing blocking it
+    (``blockers``, ``waits_on``), not a person's card. Missing criteria, effort
+    or tier, or ``requires_human``, take nothing off this list; they are in
+    each entry's ``problems`` (``llpm lint``'s codes). With ``after_satisfied``
+    beside the usual fields, that is what a caller needs to choose for itself.
+
+    Cost: one board load, then one body read per ready ticket that passes the
+    filters -- ``problems`` needs a body and a board listing carries none.
+    """
+    headings, _hold_back = dispatch_settings(store)
+    return _ready_and_cards(store, headings, type=type, parent=parent, tier=tier)[0]
+
+
+def next_report(
+    store: TicketStore, *, type: str | None = None, tier: str | None = None, limit: int = 1
+) -> dict:
+    """``next_tickets`` with its reasons: ``{"tickets": [...], "open": n,
+    "held_back": {code: n}}``. ``open`` counts the open tickets the filters let
+    through; one held back for two reasons counts under both."""
+    _check_tier(tier)
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise Invalid(f"Invalid limit: '{limit}'. Must be a positive integer.")
+
+    headings, hold_back = dispatch_settings(store)
+    ready, cards_open = _ready_and_cards(store, headings, type=type, tier=tier)
+
+    counts = {"card": cards_open}
+    offered = []
+    for t in ready:
+        reasons = [code for code in t["problems"] if code in hold_back]
+        for code in reasons:
+            counts[code] = counts.get(code, 0) + 1
+        if not reasons:
+            offered.append(t)
+
+    offered.sort(key=lambda t: (
+        _PRIORITY_RANK.get(t["priority"], 1), 0 if t["after_satisfied"] else 1, t["id"],
+    ))
+    return {
+        # The plain listing shape: a caller weighing `problems` wants the ready list.
+        "tickets": [{k: v for k, v in t.items() if k not in READY_FIELDS}
+                    for t in offered[:limit]],
+        "open": len(ready) + cards_open,
+        "held_back": {code: counts[code] for code in parser.DISPATCH_PROBLEMS
+                      if counts.get(code)},
+    }
+
+
+def next_tickets(
+    store: TicketStore, *, type: str | None = None, tier: str | None = None, limit: int = 1
+) -> list[dict]:
+    """One ordering over ``ready_tickets``, best first -- ``llpm next``.
+
+    A convenience, not the only way to choose (TASK-027): the ready tickets,
+    less those with a problem the board's ``[dispatch] hold_back`` names,
+    sorted priority high->low, then ``after`` (all targets complete or closed
+    first), then ID. Every input to that order is something a planner set on
+    the tickets, and it is a total order, so the same board always yields the
+    same list. A caller that wants to decide for itself reads the ready list.
+
     It SELECTS -- it writes nothing, claims nothing and flips no status, so two
     workers calling it concurrently both get the same answer; claiming is still
     ``llpm status <ID> in-progress`` and still not compare-and-swap.
 
-    Ready means all of:
-
-    - effective status ``open`` -- which is where the hard edges are honoured:
-      an unresolved ``blockers`` entry or a blocking ``waits_on`` stem derives
-      to ``blocked``, so the topological part of "topological over blockers +
-      waits_on" happens by exclusion rather than by sorting;
-    - ``parser.dispatch_problems`` empty -- the same predicate ``llpm lint``
-      reports, so the report and the selector cannot drift. ``requires_human``
-      is excluded by this (it is the ``requires-human`` code), not by a second
-      rule here;
-    - with ``tier``: ``model_tier`` equal to it, or unset. The unset half is
-      unreachable while ``no-tier`` is a dispatch problem -- a tier-less ticket
-      never reaches the ready set at all -- and is written anyway so the filter
-      stays correct if that ever relaxes.
-
-    Order is a total one, so the same board always yields the same list:
-    priority high->low, then the ``after`` tie-break (all targets complete or
-    closed first), then ID.
-
-    Cost: one board load, then one body read per candidate that survives the
-    cheap filters (status, tier) -- ``dispatch_problems`` needs a body and a
-    board listing carries none, exactly as for ``lint_tickets``.
+    ``type`` is one ticket type or several comma-separated. ``tier`` admits
+    untagged tickets too, which only matters on a board that does not hold back
+    ``no-tier``.
     """
-    if tier is not None and tier not in parser.VALID_MODEL_TIERS:
-        raise Invalid(
-            f"Invalid model_tier: '{tier}'. Must be one of: "
-            f"{', '.join(sorted(parser.VALID_MODEL_TIERS))}"
-        )
-    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
-        raise Invalid(f"Invalid limit: '{limit}'. Must be a positive integer.")
-
-    board = load_board(store)
-    board_by_id = {
-        str(t["id"]).upper(): t for t in board if t.get("id")
-    }
-
-    ready = []
-    for entry in board:
-        if entry["effective_status"] != "open":
-            continue
-        if tier is not None and entry["model_tier"] not in (None, tier):
-            continue
-        if is_card(store, entry):
-            continue  # the work is the tickets below a card, never the card (FEAT-018)
-        _ref, fm, body = read_ticket(store, entry["id"])
-        if parser.dispatch_problems(fm, body):
-            continue
-        ready.append(entry)
-
-    # The `after` rank is resolved once per ready ticket, not inside the sort
-    # key: on a vault store an unresolved target is an HTTP read, and a
-    # comparison function would pay for it O(n log n) times.
-    ranked = [
-        (
-            (
-                _PRIORITY_RANK.get(t["priority"], 1),
-                0 if _after_satisfied(store, t, board_by_id) else 1,
-                t["id"],
-            ),
-            t,
-        )
-        for t in ready
-    ]
-    ranked.sort(key=lambda item: item[0])
-    return [t for _key, t in ranked[:limit]]
+    return next_report(store, type=type, tier=tier, limit=limit)["tickets"]
 
 
 # -- Write operations --------------------------------------------------------
@@ -1019,7 +1279,7 @@ def create_ticket(
     created_by: str | None = None,
     serves=None,
     triage: bool = False,
-    auto_approve=(),
+    auto_approve=None,
     today: str | None = None,
     include_ticket: bool = False,
 ) -> dict:
@@ -1033,11 +1293,11 @@ def create_ticket(
     passes the answer in.
 
     ``auto_approve`` is the board's ``[intake] auto_approve`` list (FEAT-011,
-    policy-as-data in ``.llpm/config.toml``). "Kind" for that policy is the
-    ticket ``type`` -- there is no separate kind taxonomy in the schema. The
-    list is a parameter rather than something read from the store because the
-    config lives in the repo checkout, which a server need not have; a caller
-    that passes nothing gets the conservative answer (agent -> draft).
+    policy-as-data). "Kind" for that policy is the ticket ``type`` -- there is
+    no separate kind taxonomy in the schema. Callers leave it None and the
+    board's own settings answer (``board_settings``, TASK-023), so the CLI, the
+    HTTP mount and both MCP transports cannot differ; a list overrides them.
+    A board that sets nothing gets the conservative answer (agent -> draft).
 
     Goal attachment is never enforced here: creation always succeeds whatever
     ``serves``/``parent``/``triage`` say (ruling from Ben+fable 2026-08-01).
@@ -1097,8 +1357,11 @@ def create_ticket(
     # a bare template body is a placeholder, hence draft. The intake policy
     # then overrides that for unapproved agent-origin kinds (FEAT-011).
     status = "open" if body else "draft"
-    if origin == "agent" and ticket_type not in (auto_approve or ()):
-        status = "draft"
+    if origin == "agent":
+        if auto_approve is None:
+            auto_approve = board_settings(store, "intake")["auto_approve"]
+        if ticket_type not in _as_list(auto_approve):
+            status = "draft"
 
     stamp = today or _today()
 

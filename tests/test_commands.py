@@ -1682,7 +1682,7 @@ class TestIntakeConfigWithStoreOverride:
 
     def test_override_without_any_config_file_is_unchanged(self, tmp_path, monkeypatch, capsys):
         """No .llpm/config.toml anywhere above CWD -- override branches must
-        keep behaving exactly as before the fix: intake resolves to {}."""
+        keep behaving exactly as before the fix: no settings file to read."""
         import types
 
         empty_cwd = tmp_path / "no_config_here"
@@ -1694,7 +1694,7 @@ class TestIntakeConfigWithStoreOverride:
         cfg = commands._resolve_store_config(args)
         assert cfg["kind"] == "dir"
         assert cfg["docs_root"] == override_root.resolve()
-        assert cfg.get("intake") == {}
+        assert cfg.get("config_path") is None
 
         main(["--docs-root", str(override_root), "init"])
         main(["--docs-root", str(override_root), "orphans"])
@@ -1740,7 +1740,7 @@ class TestLint:
                           body="## Acceptance Criteria\n\n- [ ] _Criterion 1_\n")
         run_cli("lint", docs_root=docs_root)
         out = capsys.readouterr().out
-        assert "1 'open' ticket(s) not ready to dispatch" in out
+        assert "1 'open' ticket(s) with dispatch problems" in out
         assert "TASK-002" in out
         assert "no-ac" in out
 
@@ -1788,14 +1788,14 @@ class TestLint:
     def test_exit_code_is_zero_even_with_problems(self, docs_root, capsys):
         # A report is not a failure: `llpm lint` in a pipeline must not trip it.
         run_cli("lint", "--status", "all", docs_root=docs_root)
-        assert "not ready to dispatch" in capsys.readouterr().out
+        assert "with dispatch problems" in capsys.readouterr().out
 
     def test_strict_exits_one_when_anything_is_reported(self, docs_root, capsys):
         with pytest.raises(SystemExit) as e:
             run_cli("lint", "--status", "all", "--strict", docs_root=docs_root)
         assert e.value.code == 1
         # The report still printed -- --strict changes the exit code, not the output.
-        assert "not ready to dispatch" in capsys.readouterr().out
+        assert "with dispatch problems" in capsys.readouterr().out
 
     def test_strict_exits_zero_when_clean(self, docs_root, capsys):
         run_cli("lint", "--strict", docs_root=docs_root)

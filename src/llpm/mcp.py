@@ -21,12 +21,11 @@ messages:
   serves the remote option and marginalia's ``/api/llpm`` mount gets it free.
 
 What the two transports do NOT share is identity. Over stdio the client
-introduces itself in the handshake and the server runs in a checkout, so
-``created_by`` falls back to that name and the board's ``[intake] auto_approve``
-list applies, exactly as for the CLI. Over HTTP there is no shell, no checkout
-and (deliberately) no session state, so the caller names ``created_by`` in the
-arguments and an agent-origin create always lands ``draft`` -- the same ruling
-the REST surface already makes.
+introduces itself in the handshake, so ``created_by`` falls back to that name.
+Over HTTP there is no shell and (deliberately) no session state, so the caller
+names ``created_by`` in the arguments -- the same ruling the REST surface
+already makes. The board's settings (``[intake] auto_approve``) apply on both:
+the service reads them from the board (TASK-023).
 
 Results are the service's own return values, and the lean ones: a mutation
 answers what changed (``{"id", "previous_status", "status", …}``) rather than
@@ -250,6 +249,8 @@ def _tool_list_tickets(session: "Session", args: dict):
         status=args.get("status"),
         type=args.get("type"),
         parent=args.get("parent"),
+        tier=args.get("tier"),
+        ready=bool(args.get("ready", False)),
         include_archive=bool(args.get("include_archived", False)),
         fields=args.get("fields"),
     )
@@ -259,6 +260,7 @@ def _tool_next_tickets(session: "Session", args: dict):
     limit = args.get("limit")
     return service.next_tickets(
         session.store,
+        type=args.get("type"),
         tier=args.get("tier"),
         limit=1 if limit is None else limit,
     )
@@ -327,7 +329,10 @@ TOOLS: tuple[Tool, ...] = (
         "List this board's tickets. `status` matches the DERIVED status, so "
         "status='blocked' finds tickets whose stored status is something else. "
         "Bodies are never included; pass `fields` to trim each entry to the "
-        "keys you need.",
+        "keys you need. `ready` lists what could be worked on now (open, "
+        "nothing blocking it, not a person's card), each with `problems` (why "
+        "it may not suit a worker, [] when nothing) and `after_satisfied`, so "
+        "you can choose for yourself.",
         _schema(
             [],
             status={"type": "string",
@@ -335,7 +340,13 @@ TOOLS: tuple[Tool, ...] = (
                                    "in-progress, review, blocked, complete, "
                                    "closed or deferred."},
             type={"type": "string",
-                  "description": "Ticket type: task, feature, epic or research."},
+                  "description": "Ticket type: task, feature, epic or research; "
+                                 "several comma-separated."},
+            ready={"type": "boolean",
+                   "description": "Only tickets that could be worked on now "
+                                  "(default false)."},
+            tier={"type": "string", "enum": ["heavy", "standard", "light"],
+                  "description": "Only tickets tagged for this model tier (or untagged)."},
             parent={"type": "string", "description": "Only children of this ticket ID."},
             include_archived={"type": "boolean",
                               "description": "Include archived tickets (default false)."},
@@ -346,16 +357,20 @@ TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         "next_tickets",
-        "Pick the ticket(s) to work on next, deterministically. Ready means the "
-        "DERIVED status is 'open' (so unresolved blockers and blocking waits_on "
-        "stems already exclude it) and nothing about it stops a worker: "
-        "acceptance criteria written, effort and model_tier set, not "
-        "requires_human. Ordered priority high->low, then an 'after' tie-break "
-        "(targets all complete/closed first), then ID. This SELECTS ONLY -- it "
+        "One ordering over the ready tickets, as a convenience: what "
+        "list_tickets(ready=true) lists, less the tickets with a problem this "
+        "board holds back (by default: no acceptance criteria, no model_tier, "
+        "or requires_human). Ordered priority high->low, then an 'after' "
+        "tie-break (targets all complete/closed first), then ID -- all of it "
+        "set on the tickets by planners. To decide for yourself, use "
+        "list_tickets(ready=true). This SELECTS ONLY -- it "
         "changes nothing, so claim what you take with set_status(status="
         "'in-progress').",
         _schema(
             [],
+            type={"type": "string",
+                  "description": "Only these ticket types, e.g. 'task' or "
+                                 "'task,feature'."},
             tier={"type": "string", "enum": ["heavy", "standard", "light"],
                   "description": "Only tickets tagged for this model tier (or untagged)."},
             limit={"type": "integer",
@@ -553,8 +568,8 @@ TOOLS_BY_NAME: dict[str, Tool] = {tool.name: tool for tool in TOOLS}
 class Session:
     """One MCP conversation with one board.
 
-    Holds the store, the identity tickets it files are stamped with, and the
-    board's intake policy. ``handle`` takes a decoded JSON-RPC message and
+    Holds the store and the identity tickets it files are stamped with.
+    ``handle`` takes a decoded JSON-RPC message and
     returns the message to send back, or None when there is nothing to answer
     (a notification).
 
@@ -568,12 +583,13 @@ class Session:
         self,
         store: TicketStore,
         *,
-        auto_approve=(),
+        auto_approve=None,
         created_by: str | None = None,
         origin: str = "agent",
     ) -> None:
         self.store = store
-        self.auto_approve = tuple(auto_approve or ())
+        # None: the board's own settings decide, read afresh on each create.
+        self.auto_approve = auto_approve
         self.created_by = created_by
         self.origin = origin
         self.client: dict = {}

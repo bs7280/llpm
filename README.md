@@ -125,6 +125,94 @@ stem = "myrepo"                        # repos.<stem>.llpm.* namespace
 ca   = "/path/to/rootCA.pem"           # optional — see TLS trust below
 ```
 
+## What is ready, and what to do next
+
+`llpm list --ready` is the facts: every ticket whose stored status is `open`,
+that nothing blocks (`blockers`, `waits_on`), and that is not a person's card.
+Missing criteria, effort or tier take nothing off the list. With `--json` each
+ticket also carries
+
+- `problems`: what `llpm lint` says about it (`open-children`, `no-ac`,
+  `no-effort`, `no-tier`, `requires-human`), `[]` when nothing. `open-children`
+  means unfinished tickets sit below it (an epic, a feature split into tasks),
+  so the work is those;
+- `after_satisfied`: whether everything it should come `after` is finished.
+
+`llpm next` is one ordering over that list, for convenience. It leaves out the
+tickets with a problem the board holds back, and sorts the rest by priority,
+then `after`, then id. Every input to that order is something a planner set on
+the tickets. Nothing requires `next`: a caller that wants to decide for itself
+reads `llpm list --ready --json`.
+
+```bash
+llpm list --ready --json               # the facts, to choose from
+llpm list --ready --type task --tier light
+llpm next                              # the first ticket in llpm's ordering
+llpm next --type task,feature -n 5
+```
+
+With nothing to offer, `next` says how many open tickets each reason held back.
+Neither command writes anything; claiming is `llpm status <ID> in-progress`.
+
+The board says what its criteria section is called and what `next` holds back
+(see "Board settings"). These are the defaults:
+
+```toml
+[dispatch]
+criteria_heading = { task = "Acceptance Criteria", feature = "Verification" }
+hold_back = ["open-children", "no-ac", "requires-human", "no-tier"]   # add "no-effort" to require a size
+```
+
+A board whose specs say `## Done when` sets `criteria_heading = { task = "Done when" }`;
+types it does not name keep their default.
+
+The HTTP API takes the same filters (`GET /<board>/tickets?ready=true&type=task&tier=light`,
+`GET /<board>/next?type=task`), as do the MCP tools `list_tickets` and `next_tickets`.
+
+## Board settings (`llpm config`)
+
+A board's settings live with the board, so the CLI, the HTTP API (`llpm serve`,
+or an app that mounts it) and MCP all follow the same ones on every machine.
+
+| Board | Where its settings are |
+|---|---|
+| Vault (`mdtree`) | The note `repos.<board>.llpm.config`, beside the tickets. Its frontmatter is the settings, so they can be read and changed on the web. |
+| Local directory (`dir`) | `.llpm/config.toml` in the project |
+
+```yaml
+---
+intake:
+  auto_approve: [task]     # agent-filed tickets of these types may land open, not draft
+  require_goal: warn       # off | warn | enforce: what `llpm orphans` reports
+dispatch:
+  criteria_heading:
+    task: Done when        # the section that says what proves a task's work
+  hold_back: [open-children, no-ac, requires-human, no-tier]   # what keeps a ticket out of `llpm next`
+---
+```
+
+In `.llpm/config.toml` each section is spelled as a table:
+
+```toml
+[intake]
+auto_approve = ["task"]
+require_goal = "warn"
+```
+
+```bash
+llpm config           # each setting in force, and whether the note or the local file set it
+llpm config push      # copy the local file's board settings into the note, once
+```
+
+- A vault board with no note follows the local file, and so does any section the
+  note lacks. Where both have a section, the note's is used whole: the two are
+  not mixed setting by setting.
+- `push` refuses when the note exists. Edit the note from then on.
+- Settings are read on every call, so a running server follows an edit at once.
+- A note or file that cannot be parsed is an error, not a silent default.
+- `[store]` and `[tracker]` always stay in the local file: one says where the
+  board is, the other names a key held on that machine.
+
 ## Outside trackers (`[tracker]`)
 
 A repo that shares a tracker with other people (a Kaneo board, GitHub issues)
@@ -291,7 +379,8 @@ back as a tool error carrying llpm's own message rather than a protocol failure.
 
 **Provenance.** Tickets filed through MCP are `origin: agent` (pass
 `origin: "human"` when relaying a request a person made) and therefore land
-`draft` unless the board's `[intake] auto_approve` list covers their type.
+`draft` unless the board's `[intake] auto_approve` list covers their type (see
+"Board settings"; it applies over stdio and HTTP alike).
 `created_by` is the caller, resolved in this order: the argument on the call,
 then `--created-by` / `LLPM_CREATED_BY`, then the name the client gave in the
 MCP handshake. This server never runs git, so `set_status` records only the

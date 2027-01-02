@@ -100,6 +100,19 @@ class TicketStore(Protocol):
         """Write a named blob relative to the docs root."""
         ...
 
+    # Where this board's settings note lives, or None for a store that has
+    # none (a local directory: its settings are the project's config file).
+    settings_ref: str | None
+
+    def read_settings(self) -> str | None:
+        """Raw text of the board's settings note (TASK-023), or None when the
+        board has none. Never cached: a long-lived server must see an edit."""
+        ...
+
+    def create_settings(self, text: str) -> None:
+        """Create the settings note. Raises FileExistsError if it is there."""
+        ...
+
     def exists(self, ticket_id: str) -> bool:
         """True if a ticket with this ID exists (active or archived)."""
         ...
@@ -245,6 +258,14 @@ class LocalDirStore:
     def write_blob(self, name: str, text: str) -> None:
         (self.docs_root / name).write_text(text, encoding="utf-8")
 
+    settings_ref = None  # the project's .llpm/config.toml holds them
+
+    def read_settings(self) -> str | None:
+        return None
+
+    def create_settings(self, text: str) -> None:
+        raise ValueError("a local-dir board has no settings note")
+
     def exists(self, ticket_id: str) -> bool:
         return self._find(ticket_id) is not None
 
@@ -372,6 +393,7 @@ class MdTreeStore:
         repos.<repo_stem>.llpm.archive.TASK-001   (archived)
         repos.<repo_stem>.llpm.todo                (TODO blob)
         repos.<repo_stem>.llpm.templates.<type>    (template blobs)
+        repos.<repo_stem>.llpm.config              (the board's settings)
 
     A ticket is exactly one segment below its bucket. Anything deeper --
     ``…tasks.TASK-001.agent-workers.<worker>[.<child>…]`` (the notes a
@@ -878,6 +900,16 @@ class MdTreeStore:
         if stem is None:
             raise ValueError(f"Cannot map blob name to vault stem: {name!r}")
         self._put(stem, text)
+
+    @property
+    def settings_ref(self) -> str:
+        return f"{self._ns}.config"
+
+    def read_settings(self) -> str | None:
+        return self._get_raw(self.settings_ref)
+
+    def create_settings(self, text: str) -> None:
+        self._put_exclusive(self.settings_ref, text)
 
     def exists(self, ticket_id: str) -> bool:
         return self.read(ticket_id) is not None

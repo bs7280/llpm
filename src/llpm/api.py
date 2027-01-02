@@ -157,27 +157,35 @@ def make_router(store_for: StoreFor, boards: Boards | None = None) -> APIRouter:
         status: str | None = None,
         type: str | None = None,
         parent: str | None = None,
+        tier: str | None = None,
+        ready: bool = False,
         include_archived: bool = False,
         fields: str | None = None,
     ):
+        """The listing. ``ready=true`` is ``llpm list --ready``: the open,
+        unblocked tickets, each with ``problems`` and ``after_satisfied``."""
         with _mapped():
             return service.list_tickets(
                 store_for(repo),
                 status=status,
                 type=type,
                 parent=parent,
+                tier=tier,
+                ready=ready,
                 include_archive=include_archived,
                 fields=_split_fields(fields),
             )
 
     @router.get("/{repo}/next")
-    def get_next(repo: str, tier: str | None = None, limit: int = 1):
-        """Ready-ticket selection (FEAT-009) -- the scheduler primitive a
-        dispatcher polls. Declared before ``/{repo}/tickets/{ticket_id}``'s
+    def get_next(
+        repo: str, type: str | None = None, tier: str | None = None, limit: int = 1
+    ):
+        """One ordering over the ready tickets (FEAT-009); ``type`` may name
+        several, comma-separated. Declared before ``/{repo}/tickets/{ticket_id}``'s
         sibling routes for readability only; ``next`` is a distinct path
         segment, so no route shadows another."""
         with _mapped():
-            return service.next_tickets(store_for(repo), tier=tier, limit=limit)
+            return service.next_tickets(store_for(repo), type=type, tier=tier, limit=limit)
 
     @router.get("/{repo}/tickets/{ticket_id}")
     def get_ticket(repo: str, ticket_id: str, body: bool = True):
@@ -188,12 +196,9 @@ def make_router(store_for: StoreFor, boards: Boards | None = None) -> APIRouter:
     def post_ticket(repo: str, new: TicketCreate):
         """File a ticket; answer 201 with it as ``GET`` would render it.
 
-        No ``[intake] auto_approve`` list is passed: that policy lives in the
-        board's ``.llpm/config.toml``, which is a repo checkout the server need
-        not have. So an agent-origin create over HTTP always lands ``draft`` --
-        the conservative half of FEAT-011 -- and a caller that wants it open
-        flips the status in a second call. Wiring the config through
-        ``store_for``'s deployment is the follow-up.
+        An agent-origin create lands ``draft`` unless the board's ``[intake]
+        auto_approve`` covers its type. The service reads that from the board's
+        settings (TASK-023), so this mount needs no checkout to follow it.
         """
         with _mapped():
             result = service.create_ticket(

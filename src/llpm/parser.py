@@ -563,7 +563,8 @@ def get_orphans(docs_root: Path) -> list[dict]:
 # The body section a ticket type states its done-condition in. A type absent
 # from this map is not judged on one: an epic's Scope and a research note's
 # Conclusion are not criteria a worker implements against, so inventing a
-# heading for them would only manufacture findings.
+# heading for them would only manufacture findings. A board may name its own
+# headings (`[dispatch] criteria_heading`, TASK-027); these are the defaults.
 DISPATCH_CRITERIA_HEADING = {
     "task": "Acceptance Criteria",
     "feature": "Verification",
@@ -575,11 +576,16 @@ DISPATCH_CRITERIA_HEADING = {
 DISPATCH_PROBLEMS = {
     # Added by the service, which knows the board: this function sees one ticket.
     "card": "a person's card in the outside tracker, not a work ticket -- the work is the tickets below it",
-    "no-ac": "no acceptance criteria (task) / verification (feature) -- still the template placeholder, or missing",
-    "no-effort": "effort is unset -- the dispatcher can't size the run",
+    "open-children": "has tickets below it that are not finished -- the work is those, not this one",
+    "no-ac": "no section saying what proves the work (by default: acceptance criteria for a task, verification for a feature) -- still the template placeholder, or missing",
+    "no-effort": "effort is unset -- nothing says how big the run is",
     "requires-human": "requires_human: true -- not dispatchable by design; surface it, don't claim it",
     "no-tier": "model_tier is unset -- the dispatcher can't choose a harness",
 }
+
+# The codes that keep a ticket out of `llpm next` unless the board's
+# `[dispatch] hold_back` says otherwise. A missing effort is only reported.
+DISPATCH_HOLD_BACK = ("open-children", "no-ac", "requires-human", "no-tier")
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 # A bullet, a checkbox bullet, or an ordered-list marker -- stripped before a
@@ -643,12 +649,16 @@ def is_placeholder(text: str) -> bool:
     return True
 
 
-def dispatch_problems(frontmatter: dict, body: str | None) -> list[str]:
+def dispatch_problems(
+    frontmatter: dict, body: str | None, headings: dict[str, str] | None = None
+) -> list[str]:
     """Why this ticket is not ready to hand to a worker, as codes.
 
-    Empty means dispatchable. The codes come out in ``DISPATCH_PROBLEMS``
-    order, so the same ticket always reports the same list -- ``llpm lint``
-    prints it and ``llpm next`` gates on ``not dispatch_problems(...)``.
+    The codes come out in ``DISPATCH_PROBLEMS`` order, so the same ticket
+    always reports the same list. ``llpm lint`` prints it, ``llpm list --ready``
+    carries it, and ``llpm next`` leaves out a ticket with a code the board
+    holds back. ``headings`` maps a ticket type to the heading its criteria
+    live under (``service.dispatch_settings``); None is llpm's own.
 
     Judgement, not a validator: every input it reads is already stored and
     already valid frontmatter. ``requires-human`` in particular is a finding,
@@ -656,7 +666,8 @@ def dispatch_problems(frontmatter: dict, body: str | None) -> list[str]:
     """
     problems = []
 
-    heading = DISPATCH_CRITERIA_HEADING.get(frontmatter.get("type"))
+    headings = DISPATCH_CRITERIA_HEADING if headings is None else headings
+    heading = headings.get(frontmatter.get("type"))
     if heading is not None:
         section = section_body(body or "", heading)
         if section is None or is_placeholder(section):

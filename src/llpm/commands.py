@@ -73,15 +73,16 @@ def _find_repo_config() -> dict | None:
     """Walk upward from CWD to find .llpm/config.toml.
 
     Returns a config dict on success (keys: ``kind``, plus kind-specific keys,
-    plus ``"intake"``), or None if no config file was found.
+    plus ``"config_path"``), or None if no config file was found.
 
     Supported kinds:
     - ``"dir"``: local filesystem store; includes ``"docs_root"`` (Path).
     - ``"mdtree"``: vault HTTP store; includes ``"base_url"`` (str),
       ``"repo_stem"`` (str), and ``"ca"`` (str path to a CA bundle, or None).
 
-    ``"intake"`` is the raw ``[intake]`` table (e.g. ``{"auto_approve": [...]}``,
-    FEAT-011's policy-as-data) -- ``{}`` when the section is absent.
+    ``"config_path"`` is the file itself. The board's settings in it
+    (``[intake]`` and friends) are not read here: ``service.board_settings``
+    reads them, after the board's own settings note (TASK-023).
     """
     current = Path.cwd()
     while True:
@@ -94,7 +95,6 @@ def _find_repo_config() -> dict | None:
                 print(f"Error: Failed to parse {config_path}: {e}", file=sys.stderr)
                 raise SystemExit(1)
 
-            intake = data.get("intake", {})
             tracker = data.get("tracker") or None  # FEAT-017: see tracker.py
             store_section = data.get("store", {})
             kind = store_section.get("kind", "dir")
@@ -102,8 +102,8 @@ def _find_repo_config() -> dict | None:
             if kind == "dir":
                 root_str = store_section.get("root", "./llpm")
                 docs_root = (current / root_str).resolve()
-                return {"kind": "dir", "docs_root": docs_root, "intake": intake,
-                        "tracker": tracker}
+                return {"kind": "dir", "docs_root": docs_root,
+                        "config_path": config_path, "tracker": tracker}
 
             if kind == "mdtree":
                 base_url = store_section.get("url")
@@ -125,7 +125,7 @@ def _find_repo_config() -> dict | None:
                     "base_url": base_url,
                     "repo_stem": repo_stem,
                     "ca": ca,
-                    "intake": intake,
+                    "config_path": config_path,
                     "tracker": tracker,
                 }
 
@@ -152,10 +152,10 @@ def _resolve_store_config(args) -> dict:
     3. In-repo .llpm/config.toml (walk upward from CWD)
     4. Default: ./llpm dir, kind=dir (no error — _require_initialized handles it)
 
-    ``[intake]`` policy is resolved separately from store location: branches 1
-    and 2 override *where the store lives*, not which board's policy applies,
-    so they still consult the discovered .llpm/config.toml (if any) for
-    ``"intake"``. This matters for the task fabric, where LLPM_DOCS_ROOT is
+    The board's settings are resolved separately from store location: branches
+    1 and 2 override *where the store lives*, not which board's policy applies,
+    so they still carry the discovered .llpm/config.toml (if any) as
+    ``"config_path"``. This matters for the task fabric, where LLPM_DOCS_ROOT is
     the box-spawn env contract — board policy (`require_goal`, `auto_approve`)
     must not silently vanish just because the store location came from the
     env var instead of config discovery.
@@ -176,12 +176,12 @@ def _resolve_store_config(args) -> dict:
 
     if override_root is not None:
         repo_config = _find_repo_config()
-        intake = repo_config["intake"] if repo_config is not None else {}
-        # Like [intake], the board's [tracker] follows the board, not the store
+        config_path = repo_config["config_path"] if repo_config is not None else None
+        # Like its settings, the board's [tracker] follows the board, not the store
         # location: a mirror kept somewhere else is still that tracker's mirror.
         tracker = repo_config.get("tracker") if repo_config is not None else None
-        return {"kind": "dir", "docs_root": override_root, "intake": intake,
-                "tracker": tracker}
+        return {"kind": "dir", "docs_root": override_root,
+                "config_path": config_path, "tracker": tracker}
 
     repo_config = _find_repo_config()
     if repo_config is not None:
@@ -201,15 +201,6 @@ def _resolve_docs_root(args) -> Path:
         return cfg["docs_root"]
     # mdtree: return a non-existent sentinel path so callers don't crash
     return Path("/dev/null/mdtree-sentinel")
-
-
-def _resolve_intake_config(args) -> dict:
-    """Resolve the ``[intake]`` policy table from ``.llpm/config.toml``
-    (FEAT-011: policy-as-data, not hardcoded). ``{}`` -- so an empty
-    auto-approve list -- when no config file/section is found: agent
-    tickets land draft by default until a project explicitly opts a kind in.
-    """
-    return _resolve_store_config(args).get("intake") or {}
 
 
 def _templates_source() -> Path:
@@ -264,6 +255,8 @@ def _make_store_from_config(cfg: dict) -> TicketStore:
         )
     else:
         raise SystemExit(f"Unknown store kind: {cfg['kind']!r}")
+    # The fallback for a board with no settings note (service.board_settings).
+    store.local_config = cfg.get("config_path")
     if cfg.get("tracker"):
         try:
             store.tracker = tracker_mod.build(cfg["tracker"])
@@ -324,7 +317,7 @@ def _resolve_provenance(args) -> tuple[str, str | None]:
 _REQUIRE_GOAL_MODES = {"off", "warn", "enforce"}
 
 
-def _resolve_require_goal(args) -> str:
+def _resolve_require_goal(store: TicketStore) -> str:
     """Resolve `[intake] require_goal` (off|warn|enforce, default "warn").
 
     Goal attachment is never enforced at *creation* -- ruling from Ben+fable
@@ -339,7 +332,8 @@ def _resolve_require_goal(args) -> str:
     not "create fails." llpm has no dispatcher yet, so "enforce" has no
     behavioral teeth in this codebase today beyond labeling the report.
     """
-    mode = _resolve_intake_config(args).get("require_goal", "warn")
+    with _cli_errors():
+        mode = service.board_settings(store, "intake")["require_goal"]
     if mode not in _REQUIRE_GOAL_MODES:
         print(
             f"Error: Invalid [intake] require_goal '{mode}'. Must be one of: "
@@ -458,6 +452,10 @@ def cmd_list(args) -> None:
 
     use_json = getattr(args, "json", False)
 
+    if getattr(args, "ready", False):
+        _list_ready(store, args, use_json)
+        return
+
     # The board is loaded whole (filtering is pure, and children resolve against
     # every ticket), so an empty board is still distinguishable from filters
     # that matched nothing -- two different messages in the table view.
@@ -470,6 +468,7 @@ def cmd_list(args) -> None:
             status=getattr(args, "status", None),
             type=getattr(args, "type", None),
             parent=getattr(args, "parent", None),
+            tier=getattr(args, "tier", None),
         )
 
     if use_json:
@@ -492,6 +491,35 @@ def cmd_list(args) -> None:
         tier_chip = f" [{tier}]" if tier else ""
         print(f"{t['id']:<16} {t['type']:<11} {t['effective_status']:<15} "
               f"{t['priority']:<11} {_label(t)}{tier_chip}")
+
+
+def _list_ready(store: TicketStore, args, use_json: bool) -> None:
+    """``llpm list --ready``: what could be worked on now, with the facts a
+    caller needs to choose (TASK-027)."""
+    with _cli_errors():
+        ready = service.list_tickets(
+            store,
+            ready=True,
+            status=getattr(args, "status", None),
+            type=getattr(args, "type", None),
+            parent=getattr(args, "parent", None),
+            tier=getattr(args, "tier", None),
+        )
+    if use_json:
+        _json_out(ready)
+        return
+    if not ready:
+        print("No ready tickets.")
+        return
+    print(f"{'ID':<16} {'Type':<11} {'Priority':<11} {'Effort':<11} Title")
+    print("-" * 75)
+    for t in ready:
+        tier_chip = f" [{t['model_tier']}]" if t["model_tier"] else ""
+        notes = list(t["problems"])
+        if not t["after_satisfied"]:
+            notes.append("after: " + ", ".join(t["after"]))
+        print(f"{t['id']:<16} {t['type']:<11} {t['priority']:<11} {t['effort'] or '-':<11} "
+              f"{_label(t)}{tier_chip}" + (f"  ({'; '.join(notes)})" if notes else ""))
 
 
 def cmd_board(args) -> None:
@@ -688,10 +716,9 @@ def cmd_create(args) -> None:
     ``service.create_ticket``.
 
     Provenance inference stays here: ``LLPM_ORIGIN`` / ``LLPM_CREATED_BY`` and
-    the human-by-default rule are about a *shell*, and so is the ``[intake]``
-    policy, which lives in the repo's ``.llpm/config.toml``. The service is
-    handed both answers rather than reaching for an environment a server
-    doesn't have.
+    the human-by-default rule are about a *shell*, so the service is handed the
+    answer rather than reaching for an environment a server doesn't have. The
+    ``[intake]`` policy is the board's, and the service reads it (TASK-023).
     """
     store, docs_root = _resolve_store_and_root(args)
     origin, created_by = _resolve_provenance(args)
@@ -712,7 +739,6 @@ def cmd_create(args) -> None:
             created_by=created_by,
             serves=getattr(args, "serves", None),
             triage=getattr(args, "triage", False),
-            auto_approve=_resolve_intake_config(args).get("auto_approve") or [],
             today=_today(),
         )
 
@@ -1638,7 +1664,7 @@ def cmd_orphans(args) -> None:
     store, docs_root = _resolve_store_and_root(args)
 
     use_json = getattr(args, "json", False)
-    mode = _resolve_require_goal(args)
+    mode = _resolve_require_goal(store)
 
     if mode == "off":
         if use_json:
@@ -1667,6 +1693,46 @@ def cmd_orphans(args) -> None:
         print(f"  {o['id']:<12} {o['title']}  [{o['status']}]{by}")
 
 
+def cmd_config(args) -> None:
+    """The board's settings in force and where each came from; ``push`` copies
+    the local file's into the board's settings note (TASK-023)."""
+    store, docs_root = _resolve_store_and_root(args)
+    use_json = getattr(args, "json", False)
+
+    if getattr(args, "config_action", None) == "push":
+        with _cli_errors():
+            result = service.push_settings(store)
+        if use_json:
+            _json_out(result)
+            return
+        names = ", ".join(f"[{s}]" for s in result["sections"])
+        print(f"Wrote {names} to {result['note']}")
+        print("The note is what counts from now on: those sections of the local file are no longer read.")
+        return
+
+    with _cli_errors():
+        report = service.describe_settings(store)
+    if use_json:
+        _json_out(report)
+        return
+
+    if report["note"]:
+        print(f"Note:        {report['note']}" + ("" if report["note_exists"] else " (none yet)"))
+    print(f"Local file:  {report['local_file'] or '(none)'}")
+    sources = {"note": "from the note", "local": "from the local file", "default": "default"}
+    section = None
+    for s in report["settings"]:
+        if s["section"] != section:
+            section = s["section"]
+            print()
+            print(f"[{section}]")
+            if section in report["shadowed"]:
+                print("  (the local file has this section too; the note wins)")
+        unknown = "" if s["known"] else "; not a setting llpm knows, ignored"
+        value = json.dumps(s["value"], ensure_ascii=False, default=str)
+        print(f"  {s['key']} = {value}  ({sources[s['source']]}{unknown})")
+
+
 def cmd_lint(args) -> None:
     """Dispatch-readiness report -- a pull-based check in the `orphans` mould.
 
@@ -1692,7 +1758,7 @@ def cmd_lint(args) -> None:
         print("No problems.")
     else:
         scope = "ticket(s)" if ids else f"'{status}' ticket(s)" if status else "ticket(s)"
-        print(f"-- {len(report)} {scope} not ready to dispatch --")
+        print(f"-- {len(report)} {scope} with dispatch problems --")
         for r in report:
             print(f"  {r['id']:<12} {r['title']}  [{r['status']}]  {', '.join(r['problems'])}")
         print()
@@ -1707,7 +1773,7 @@ def cmd_lint(args) -> None:
 
 
 def cmd_next(args) -> None:
-    """Ready-ticket selection -- step 1 of the autonomous loop (FEAT-009).
+    """One ordering over the ready tickets (FEAT-009, TASK-027).
 
     A selector, not a claim: it prints what to work on next and changes
     nothing, so `llpm status <ID> in-progress` is still the claim (and still
@@ -1718,11 +1784,13 @@ def cmd_next(args) -> None:
     use_json = getattr(args, "json", False)
 
     with _cli_errors():
-        picked = service.next_tickets(
+        report = service.next_report(
             store,
+            type=getattr(args, "type", None),
             tier=getattr(args, "tier", None),
             limit=getattr(args, "limit", 1),
         )
+    picked = report["tickets"]
 
     if use_json:
         _json_out(picked)
@@ -1730,6 +1798,11 @@ def cmd_next(args) -> None:
 
     if not picked:
         print("No ready tickets.")
+        if report["held_back"]:
+            print(f"Held back, of {report['open']} open (one ticket can have several reasons):")
+            for code, count in report["held_back"].items():
+                print(f"  {code:<16} {count:>4}  {parser.DISPATCH_PROBLEMS[code]}")
+            print("See them all with 'llpm list --ready'.")
         return
 
     print(f"{'ID':<16} {'Type':<11} {'Priority':<11} {'Effort':<11} Title")
@@ -1881,7 +1954,6 @@ def cmd_mcp(args) -> None:
     origin, created_by = _resolve_mcp_identity(args)
     session = mcp.Session(
         store,
-        auto_approve=_resolve_intake_config(args).get("auto_approve") or (),
         created_by=created_by,
         origin=origin,
     )

@@ -91,6 +91,16 @@ class FakeStore:
     def write_blob(self, name, text):
         self.blobs[name] = text
 
+    settings_ref = "repos.fake.llpm.config"
+
+    def read_settings(self):
+        return self.blobs.get(self.settings_ref)
+
+    def create_settings(self, text):
+        if self.settings_ref in self.blobs:
+            raise FileExistsError(self.settings_ref)
+        self.blobs[self.settings_ref] = text
+
     def exists(self, ticket_id):
         return self.read(ticket_id) is not None
 
