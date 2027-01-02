@@ -570,6 +570,9 @@ def _list_ready(store: TicketStore, args, use_json: bool) -> None:
         notes = list(t["problems"])
         if not t["after_satisfied"]:
             notes.append("after: " + ", ".join(t["after"]))
+        # Shown only where it says something the Priority column does not.
+        if t["top_parent"] and t["top_parent_priority"] != t["priority"]:
+            notes.append(f"under {t['top_parent']}: {t['top_parent_priority']}")
         print(f"{t['id']:<16} {t['type']:<11} {t['priority']:<11} {t['effort'] or '-':<11} "
               f"{_label(t)}{tier_chip}" + (f"  ({'; '.join(notes)})" if notes else ""))
 

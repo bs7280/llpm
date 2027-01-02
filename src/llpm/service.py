@@ -985,8 +985,25 @@ def _board_problems(entry: dict, by_id: dict[str, dict]) -> list[str]:
     return []
 
 
+def _top_parent(entry: dict, by_id: dict[str, dict]) -> dict | None:
+    """The top of this ticket's parent chain, or None with no parent on the
+    board (TASK-034). Whatever its type -- an epic, a feature with nothing above
+    it, a person's card: it is where a planner sets importance once for all the
+    work below. The chain ends at the last ancestor still on the board (an
+    archived parent ends it), and a loop ends where it closes."""
+    top, seen = None, {str(entry.get("id")).upper()}
+    parent = entry.get("parent")
+    while parent and str(parent).upper() not in seen:
+        above = by_id.get(str(parent).upper())
+        if above is None:
+            break
+        seen.add(str(parent).upper())
+        top, parent = above, above.get("parent")
+    return top
+
+
 # What a ready listing adds to each entry, beside ``TICKET_FIELDS``.
-READY_FIELDS = frozenset({"problems", "after_satisfied"})
+READY_FIELDS = frozenset({"problems", "after_satisfied", "top_parent", "top_parent_priority"})
 
 
 def _ready_and_cards(
@@ -1010,12 +1027,15 @@ def _ready_and_cards(
             cards_open += 1  # the work is the tickets below a card (FEAT-018)
             continue
         _ref, fm, body = read_ticket(store, entry["id"])
+        top = _top_parent(entry, by_id)
         ready.append({
             **entry,
             "problems": _board_problems(entry, by_id)
                         + parser.dispatch_problems(fm, body, headings)
                         + (["undeclared-field"] if _undeclared(fm, declared) else []),
             "after_satisfied": _after_satisfied(store, entry, by_id),
+            "top_parent": top["id"] if top else None,
+            "top_parent_priority": top["priority"] if top else None,
         })
     return ready, cards_open
 
@@ -1036,7 +1056,9 @@ def ready_tickets(
     (``blockers``, ``waits_on``), not a person's card. Missing criteria, effort
     or tier, or ``requires_human``, take nothing off this list; they are in
     each entry's ``problems`` (``llpm lint``'s codes). With ``after_satisfied``
-    beside the usual fields, that is what a caller needs to choose for itself.
+    and ``top_parent`` / ``top_parent_priority`` (the top of its parent chain,
+    None without one) beside the usual fields, that is what a caller needs to
+    choose for itself.
 
     Cost: one board load, then one body read per ready ticket that passes the
     filters -- ``problems`` needs a body and a board listing carries none.
@@ -1068,8 +1090,13 @@ def next_report(
         if not reasons:
             offered.append(t)
 
+    # A ticket with no parent stands in for its own top, so it neither gains
+    # nor loses against the tickets that have one (TASK-034).
     offered.sort(key=lambda t: (
-        _PRIORITY_RANK.get(t["priority"], 1), 0 if t["after_satisfied"] else 1, t["id"],
+        _PRIORITY_RANK.get(t["priority"], 1),
+        _PRIORITY_RANK.get(t["top_parent_priority"] or t["priority"], 1),
+        0 if t["after_satisfied"] else 1,
+        t["id"],
     ))
     return {
         # The plain listing shape: a caller weighing `problems` wants the ready list.
@@ -1088,10 +1115,12 @@ def next_tickets(
 
     A convenience, not the only way to choose (TASK-027): the ready tickets,
     less those with a problem the board's ``[dispatch] hold_back`` names,
-    sorted priority high->low, then ``after`` (all targets complete or closed
-    first), then ID. Every input to that order is something a planner set on
-    the tickets, and it is a total order, so the same board always yields the
-    same list. A caller that wants to decide for itself reads the ready list.
+    sorted priority high->low, then the priority of the top of its parent
+    chain (its epic; its own priority when it has no parent -- TASK-034), then
+    ``after`` (all targets complete or closed first), then ID. Every input to
+    that order is something a planner set on the tickets, and it is a total
+    order, so the same board always yields the same list. A caller that wants
+    to decide for itself reads the ready list, which carries each of them.
 
     It SELECTS -- it writes nothing, claims nothing and flips no status, so two
     workers calling it concurrently both get the same answer; claiming is still
