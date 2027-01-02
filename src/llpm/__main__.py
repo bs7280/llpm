@@ -62,7 +62,14 @@ def _build_parser():
         ),
         help="List tickets with optional filters",
     )
-    p_list.add_argument("--status", help="Filter by effective status (e.g., open, blocked, in-progress)")
+    p_list.add_argument("--status", help="Filter by status, effective or stored "
+                                         "(e.g., open, blocked, in-progress)")
+    p_list.add_argument("--awaiting", metavar="VALUE[,VALUE]",
+                        help="Only tickets waiting on this: reviewer, push, deploy, "
+                             "human-verify, human-answer. A review ticket naming nothing "
+                             "waits on a reviewer")
+    p_list.add_argument("--older-than", type=int, metavar="DAYS",
+                        help="Only tickets last updated more than DAYS days ago")
     p_list.add_argument("--type", help="Filter by ticket type (e.g., task, feature, epic); several comma-separated")
     p_list.add_argument("--ready", action="store_true",
                         help="Only tickets that could be worked on now: open, unblocked, not a card")

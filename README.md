@@ -194,6 +194,30 @@ types it does not name keep their default.
 The HTTP API takes the same filters (`GET /<board>/tickets?ready=true&type=task&tier=light`,
 `GET /<board>/next?type=task`), as do the MCP tools `list_tickets` and `next_tickets`.
 
+## Review queues: filtering `llpm list`
+
+Tickets in review wait on different people, so each queue is one call:
+
+```bash
+llpm list --status review --awaiting human-verify   # waiting on someone to try it
+llpm list --awaiting reviewer,human-answer          # several values
+llpm list --parent FEAT-020                         # a feature's or epic's children
+llpm list --awaiting human-verify --older-than 14   # untouched for more than 14 days
+```
+
+- `--awaiting` takes `reviewer`, `push`, `deploy`, `human-verify` or
+  `human-answer`; anything else is refused. A ticket in review that names
+  nothing counts as waiting on `reviewer`.
+- `--status` matches the derived status or the stored one. `--status blocked`
+  finds the blocked tickets; `--status review` includes those among them that
+  are stored as `review`. `--ready`, `next` and `lint` go by the derived status
+  only.
+- `--older-than DAYS` compares the `updated` date: 14 means at least 15 days ago.
+
+The filters combine with each other and with `--type`, `--tier` and `--ready`,
+work with `--json`, and are query parameters over HTTP
+(`GET /<board>/tickets?awaiting=human-verify&older_than=14`).
+
 ## Board settings (`llpm config`)
 
 A board's settings live with the board, so the CLI, the HTTP API (`llpm serve`,

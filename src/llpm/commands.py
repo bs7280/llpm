@@ -494,6 +494,10 @@ def cmd_list(args) -> None:
     # The board is loaded whole (filtering is pure, and children resolve against
     # every ticket), so an empty board is still distinguishable from filters
     # that matched nothing -- two different messages in the table view.
+    awaiting = getattr(args, "awaiting", None)
+    older_than = getattr(args, "older_than", None)
+    with _cli_errors():  # a typo costs no board load
+        service.check_queue_filters(awaiting, older_than)
     board = service.load_board(
         store, include_archive=getattr(args, "include_archived", False)
     )
@@ -504,6 +508,10 @@ def cmd_list(args) -> None:
             type=getattr(args, "type", None),
             parent=getattr(args, "parent", None),
             tier=getattr(args, "tier", None),
+            stored_status=True,
+            awaiting=awaiting,
+            older_than=older_than,
+            today=_today(),
         )
 
     if use_json:
@@ -539,6 +547,9 @@ def _list_ready(store: TicketStore, args, use_json: bool) -> None:
             type=getattr(args, "type", None),
             parent=getattr(args, "parent", None),
             tier=getattr(args, "tier", None),
+            awaiting=getattr(args, "awaiting", None),
+            older_than=getattr(args, "older_than", None),
+            today=_today(),
         )
     if use_json:
         _json_out(ready)

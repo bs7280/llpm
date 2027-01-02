@@ -327,7 +327,8 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "list_tickets",
         "List this board's tickets. `status` matches the DERIVED status, so "
-        "status='blocked' finds tickets whose stored status is something else. "
+        "status='blocked' finds tickets whose stored status is something else, "
+        "and the stored one too, so a blocked ticket is also listed under it. "
         "Bodies are never included; pass `fields` to trim each entry to the "
         "keys you need. `ready` lists what could be worked on now (open, "
         "nothing blocking it, not a person's card), each with `problems` (why "

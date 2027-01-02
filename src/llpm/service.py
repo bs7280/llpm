@@ -561,6 +561,42 @@ def _check_tier(tier: str | None) -> None:
         )
 
 
+# -- Review-queue filters (TASK-022) -----------------------------------------
+
+def check_queue_filters(awaiting: str | None, older_than: int | None) -> list[str]:
+    """Check a listing's ``awaiting`` (one value or several, comma-separated)
+    and ``older_than`` (days) before a board is loaded; the awaiting values."""
+    values = _as_list(awaiting)
+    if awaiting is not None and (
+        not values or any(v not in parser.VALID_AWAITING for v in values)
+    ):
+        unknown = ", ".join(v for v in values if v not in parser.VALID_AWAITING)
+        raise Invalid(
+            f"Invalid awaiting '{unknown or awaiting}'. Must be one of: "
+            f"{', '.join(sorted(parser.VALID_AWAITING))}"
+        )
+    if older_than is not None and older_than < 0:
+        raise Invalid(f"Invalid older_than '{older_than}'. Must be 0 or more days.")
+    return values
+
+
+def _waits_for(ticket: dict) -> str | None:
+    """What a ticket waits on. A ticket in review that names nothing waits for
+    a reviewer (FEAT-012)."""
+    if ticket["awaiting"]:
+        return ticket["awaiting"]
+    return "reviewer" if ticket["status"] == "review" else None
+
+
+def _updated_before(ticket: dict, cutoff: int) -> bool:
+    """True when ``updated`` is before the day with ordinal ``cutoff``. A
+    ticket with no readable date is not known to be old."""
+    try:
+        return date.fromisoformat(str(ticket["updated"])[:10]).toordinal() < cutoff
+    except ValueError:
+        return False
+
+
 def filter_tickets(
     tickets: list[dict],
     *,
@@ -569,11 +605,18 @@ def filter_tickets(
     parent: str | None = None,
     tier: str | None = None,
     fields: list[str] | None = None,
+    stored_status: bool = False,
+    awaiting: str | None = None,
+    older_than: int | None = None,
+    today: str | None = None,
 ) -> list[dict]:
     """Filter and trim an already-loaded board. Pure -- no store access.
 
     ``status`` matches the *effective* status, so ``status=blocked`` finds
-    tickets whose stored status is something else. ``type`` is one ticket type
+    tickets whose stored status is something else. With ``stored_status`` (what
+    a listing asks for, TASK-022) it matches the stored one too, so a blocked
+    ticket is also listed under what it is stored as. ``awaiting`` and
+    ``older_than`` are ``check_queue_filters``'s. ``type`` is one ticket type
     or several comma-separated. ``tier`` keeps tickets tagged for that model
     tier and untagged ones, which any tier may take. ``fields`` trims each entry
     to the named keys (token cost is the point: a listing is often read by an
@@ -582,10 +625,20 @@ def filter_tickets(
     check_fields(fields)
     _check_tier(tier)
     types = _as_list(type)
+    waiting = check_queue_filters(awaiting, older_than)
+    cutoff = None
+    if older_than is not None:
+        cutoff = date.fromisoformat(today or _today()).toordinal() - older_than
 
     results = []
     for t in tickets:
-        if status and t["effective_status"] != status:
+        if status and t["effective_status"] != status and not (
+            stored_status and t["status"] == status
+        ):
+            continue
+        if waiting and _waits_for(t) not in waiting:
+            continue
+        if cutoff is not None and not _updated_before(t, cutoff):
             continue
         if types and t["type"] not in types:
             continue
@@ -610,6 +663,9 @@ def list_tickets(
     ready: bool = False,
     include_archive: bool = False,
     fields: list[str] | None = None,
+    awaiting: str | None = None,
+    older_than: int | None = None,
+    today: str | None = None,
 ) -> list[dict]:
     """The listing behind ``llpm list --json`` and ``GET /{repo}/tickets``.
 
@@ -620,17 +676,20 @@ def list_tickets(
     # Before the board load, so a typo costs nothing.
     check_fields(fields, TICKET_FIELDS | READY_FIELDS if ready else TICKET_FIELDS)
     _check_tier(tier)
+    check_queue_filters(awaiting, older_than)
     if ready:
         if status and status != "open":
             raise Invalid(f"A ready ticket is an open one: ready and status '{status}' "
                           f"cannot be combined.")
-        found = ready_tickets(store, type=type, parent=parent, tier=tier)
+        found = ready_tickets(store, type=type, parent=parent, tier=tier,
+                              awaiting=awaiting, older_than=older_than, today=today)
         if fields is not None:
             found = [{f: t[f] for f in fields} for t in found]
         return found
     board = load_board(store, include_archive=include_archive)
     return filter_tickets(board, status=status, type=type, parent=parent, tier=tier,
-                          fields=fields)
+                          fields=fields, stored_status=True, awaiting=awaiting,
+                          older_than=older_than, today=today)
 
 
 def read_ticket(store: TicketStore, ticket_id: str) -> tuple[Path, dict, str]:
@@ -826,12 +885,15 @@ def _ready_and_cards(
     type: str | None = None,
     parent: str | None = None,
     tier: str | None = None,
+    **queue,
 ) -> tuple[list[dict], int]:
-    """The ready tickets, and how many open cards were passed over."""
+    """The ready tickets, and how many open cards were passed over. ``queue``
+    is ``filter_tickets``'s ``awaiting`` / ``older_than`` / ``today``."""
     board = load_board(store)
     by_id = {str(t["id"]).upper(): t for t in board if t.get("id")}
     ready, cards_open = [], 0
-    for entry in filter_tickets(board, status="open", type=type, parent=parent, tier=tier):
+    for entry in filter_tickets(board, status="open", type=type, parent=parent, tier=tier,
+                                **queue):
         if is_card(store, entry):
             cards_open += 1  # the work is the tickets below a card (FEAT-018)
             continue
@@ -851,6 +913,9 @@ def ready_tickets(
     type: str | None = None,
     parent: str | None = None,
     tier: str | None = None,
+    awaiting: str | None = None,
+    older_than: int | None = None,
+    today: str | None = None,
 ) -> list[dict]:
     """Every ticket that could be worked on now -- ``llpm list --ready``.
 
@@ -864,7 +929,8 @@ def ready_tickets(
     filters -- ``problems`` needs a body and a board listing carries none.
     """
     headings, _hold_back = dispatch_settings(store)
-    return _ready_and_cards(store, headings, type=type, parent=parent, tier=tier)[0]
+    return _ready_and_cards(store, headings, type=type, parent=parent, tier=tier,
+                            awaiting=awaiting, older_than=older_than, today=today)[0]
 
 
 def next_report(
