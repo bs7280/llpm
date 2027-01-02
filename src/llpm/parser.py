@@ -576,6 +576,7 @@ DISPATCH_CRITERIA_HEADING = {
 DISPATCH_PROBLEMS = {
     # Added by the service, which knows the board: this function sees one ticket.
     "card": "a person's card in the outside tracker, not a work ticket -- the work is the tickets below it",
+    "open-children": "has tickets below it that are not finished -- the work is those, not this one",
     "no-ac": "no section saying what proves the work (by default: acceptance criteria for a task, verification for a feature) -- still the template placeholder, or missing",
     "no-effort": "effort is unset -- nothing says how big the run is",
     "requires-human": "requires_human: true -- not dispatchable by design; surface it, don't claim it",
@@ -584,7 +585,7 @@ DISPATCH_PROBLEMS = {
 
 # The codes that keep a ticket out of `llpm next` unless the board's
 # `[dispatch] hold_back` says otherwise. A missing effort is only reported.
-DISPATCH_HOLD_BACK = ("no-ac", "requires-human", "no-tier")
+DISPATCH_HOLD_BACK = ("open-children", "no-ac", "requires-human", "no-tier")
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 # A bullet, a checkbox bullet, or an ordered-list marker -- stripped before a

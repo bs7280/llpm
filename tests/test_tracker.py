@@ -534,8 +534,12 @@ class TestLocalTickets:
     def test_next_hands_out_the_work_never_the_card(self, board):
         local = self.ready_card_and_ticket(board)
         assert [t["id"] for t in service.next_tickets(board.store, limit=5)] == [local]
+        # Where cards are work too, the card is listed as ready but waits for
+        # the ticket below it (open-children, TASK-027).
         board.every_ticket_is_a_card()
-        assert [t["id"] for t in service.next_tickets(board.store, limit=5)] == ["DS-2", local]
+        assert [t["id"] for t in service.next_tickets(board.store, limit=5)] == [local]
+        assert {t["id"]: t["problems"] for t in service.ready_tickets(board.store)} == {
+            "DS-2": ["open-children"], local: []}
 
     def test_lint_names_a_card_only_when_asked(self, board):
         self.ready_card_and_ticket(board)
@@ -543,7 +547,7 @@ class TestLocalTickets:
         assert service.lint_tickets(board.store) == []
         assert service.lint_tickets(board.store, ids=["T130"])[0]["problems"] == ["card"]
         board.every_ticket_is_a_card()
-        assert service.lint_tickets(board.store)[0]["problems"] == ["no-effort"]
+        assert service.lint_tickets(board.store)[0]["problems"] == ["open-children", "no-effort"]
 
     def test_cards_says_what_each_card_is_owed(self, board):
         feature = service.create_ticket(board.store, "feature", "Towns load faster",

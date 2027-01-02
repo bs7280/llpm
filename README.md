@@ -132,8 +132,10 @@ that nothing blocks (`blockers`, `waits_on`), and that is not a person's card.
 Missing criteria, effort or tier take nothing off the list. With `--json` each
 ticket also carries
 
-- `problems`: what `llpm lint` says about it (`no-ac`, `no-effort`, `no-tier`,
-  `requires-human`), `[]` when nothing;
+- `problems`: what `llpm lint` says about it (`open-children`, `no-ac`,
+  `no-effort`, `no-tier`, `requires-human`), `[]` when nothing. `open-children`
+  means unfinished tickets sit below it (an epic, a feature split into tasks),
+  so the work is those;
 - `after_satisfied`: whether everything it should come `after` is finished.
 
 `llpm next` is one ordering over that list, for convenience. It leaves out the
@@ -158,7 +160,7 @@ The board says what its criteria section is called and what `next` holds back
 ```toml
 [dispatch]
 criteria_heading = { task = "Acceptance Criteria", feature = "Verification" }
-hold_back = ["no-ac", "requires-human", "no-tier"]   # add "no-effort" to require a size
+hold_back = ["open-children", "no-ac", "requires-human", "no-tier"]   # add "no-effort" to require a size
 ```
 
 A board whose specs say `## Done when` sets `criteria_heading = { task = "Done when" }`;
@@ -185,7 +187,7 @@ intake:
 dispatch:
   criteria_heading:
     task: Done when        # the section that says what proves a task's work
-  hold_back: [no-ac, requires-human, no-tier]   # what keeps a ticket out of `llpm next`
+  hold_back: [open-children, no-ac, requires-human, no-tier]   # what keeps a ticket out of `llpm next`
 ---
 ```
 

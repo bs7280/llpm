@@ -727,6 +727,8 @@ def lint_tickets(
             f"{', '.join(sorted(LINT_STATUSES))}"
         )
 
+    whole = load_board(store)
+    by_id = {str(t["id"]).upper(): t for t in whole if t.get("id")}
     if ids:
         candidates = []
         for ticket_id in ids:
@@ -734,7 +736,7 @@ def lint_tickets(
             effective, _blockers, _waits = _derive(store, fm)
             candidates.append((fm, body, effective))
     else:
-        board = filter_tickets(load_board(store), status=status)
+        board = filter_tickets(whole, status=status)
         candidates = []
         for entry in board:
             if is_card(store, entry):
@@ -747,7 +749,11 @@ def lint_tickets(
     for fm, body, effective in candidates:
         # A card named on purpose gets the one reason that matters: missing
         # criteria or a missing tier are not defects on something nobody dispatches.
-        problems = ["card"] if is_card(store, fm) else parser.dispatch_problems(fm, body, headings)
+        if is_card(store, fm):
+            problems = ["card"]
+        else:
+            entry = by_id.get(str(fm.get("id")).upper()) or {}
+            problems = _board_problems(entry, by_id) + parser.dispatch_problems(fm, body, headings)
         if problems:
             report.append({
                 "id": fm.get("id"),
@@ -794,6 +800,21 @@ def _after_satisfied(
     return True
 
 
+_FINISHED = ("complete", "closed")
+
+
+def _board_problems(entry: dict, by_id: dict[str, dict]) -> list[str]:
+    """The problems only the board can see, for one listing entry:
+    ``open-children`` when a ticket below it is not finished, so the work is
+    those tickets (an epic, or a feature split into tasks). A child that has
+    left the board (archived) counts as finished."""
+    for child in entry.get("children") or []:
+        below = by_id.get(str(child).upper())
+        if below is not None and below["status"] not in _FINISHED:
+            return ["open-children"]
+    return []
+
+
 # What a ready listing adds to each entry, beside ``TICKET_FIELDS``.
 READY_FIELDS = frozenset({"problems", "after_satisfied"})
 
@@ -817,7 +838,8 @@ def _ready_and_cards(
         _ref, fm, body = read_ticket(store, entry["id"])
         ready.append({
             **entry,
-            "problems": parser.dispatch_problems(fm, body, headings),
+            "problems": _board_problems(entry, by_id)
+                        + parser.dispatch_problems(fm, body, headings),
             "after_satisfied": _after_satisfied(store, entry, by_id),
         })
     return ready, cards_open

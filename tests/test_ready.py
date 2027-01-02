@@ -75,6 +75,21 @@ class TestReadyIsTheFacts:
         service.set_status(store, work, "closed")
         assert service.next_report(store) == {"tickets": [], "open": 1, "held_back": {"card": 1}}
 
+    def test_a_ticket_with_unfinished_tickets_below_it(self, store):
+        feat = add(store, "Split", body="## Verification\n\n- it all works\n",
+                   type="feature", effort="large")
+        child = add(store, "Part", effort="small", parent=feat)
+        # Still listed, as a fact; the reason is on it.
+        assert {t["id"]: t["problems"] for t in ready(store)} == {
+            feat: ["open-children"], child: []}
+        # `next` hands out the part, never the whole, and lint says why.
+        assert ids(service.next_tickets(store, limit=5)) == [child]
+        assert [(r["id"], r["problems"]) for r in service.lint_tickets(store)] == [
+            (feat, ["open-children"])]
+        # With the part finished, the whole is work again (its verification).
+        service.set_status(store, child, "complete")
+        assert ids(service.next_tickets(store, limit=5)) == [feat]
+
     def test_after_satisfied(self, store):
         first = add(store, "First")
         second = add(store, "Second")
@@ -162,7 +177,7 @@ class TestNextIsOneOrderingOverIt:
 
     def test_an_unknown_reason_is_named(self, store):
         store.local_config.write_text('[dispatch]\nhold_back = ["no-efort"]\n')
-        with pytest.raises(service.Invalid, match="no-efort.*Known reasons: no-ac, no-effort"):
+        with pytest.raises(service.Invalid, match="no-efort.*Known reasons: open-children, no-ac, no-effort"):
             service.next_tickets(store)
 
 
@@ -292,7 +307,7 @@ class TestTheRealCommandLine:
         assert "no-ac               1" in out("next", "--type", "task")
         config = out("config")
         assert '"task": "Done when", "feature": "Verification"}  (from the local file)' in config
-        assert 'hold_back = ["no-ac", "requires-human", "no-tier"]  (default)' in config
+        assert 'hold_back = ["open-children", "no-ac", "requires-human", "no-tier"]  (default)' in config
 
 
 class TestApiAndMcp:

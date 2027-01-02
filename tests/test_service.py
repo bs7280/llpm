@@ -1360,7 +1360,8 @@ class TestLintTickets:
         # naming it lints it anyway, and it has no ## Verification section.
         report = service.lint_tickets(store, ids=["FEAT-002"])
         assert [r["id"] for r in report] == ["FEAT-002"]
-        assert report[0]["problems"] == ["no-ac", "no-tier"]
+        # ...and it has unfinished tickets below it, which the board can see.
+        assert report[0]["problems"] == ["open-children", "no-ac", "no-tier"]
 
     def test_named_ids_keep_the_order_given(self, store):
         report = service.lint_tickets(store, ids=["RESEARCH-001", "FEAT-002", "EPIC-001"])
