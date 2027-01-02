@@ -115,6 +115,22 @@ class TestOneTicket:
         assert {**fm, "updated": None} == {**before, "updated": None}
         assert "export_base" not in fm
 
+    def test_a_second_round_of_edits_imports_without_a_new_export(self, project):
+        path = project.out / "ticket.md"
+        _run("export", "TASK-001", "--to", path)
+        _append(path, "- one\n")
+        _run("import", "TASK-001", "--from", path)
+        _append(path, "- two\n")
+        _run("import", "TASK-001", "--from", path)
+
+        _fm, body = project.parsed("TASK-001")
+        assert body == BODY + "- one\n- two\n"
+        # ...and the store moving after that import is still caught.
+        project.change_body("TASK-001", "planner's line\n")
+        _append(path, "- three\n")
+        with pytest.raises(SystemExit):
+            _run("import", "TASK-001", "--from", path)
+
     def test_a_status_changed_meanwhile_survives(self, project):
         path = project.out / "ticket.md"
         _run("export", "TASK-001", "--to", path)

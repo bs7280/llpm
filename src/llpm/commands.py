@@ -942,8 +942,27 @@ def cmd_export(args) -> None:
         raise SystemExit(1) from e
 
 
-def _files_to_import(source: Path) -> list[tuple[str, str]]:
-    """``(ticket_id, text)`` for each ticket file in a folder: one named by a
+_EXPORT_BASE_LINE_RE = re.compile(rf"^{service.EXPORT_BASE_KEY}:.*$", re.MULTILINE)
+
+
+def _restamp(path: Path, text: str, digest: str) -> None:
+    """Set the file's ``export_base`` to the body the ticket has after an
+    import, so the file is as good as a fresh export and the next round of edits
+    imports too. Only that one frontmatter line is touched; a file without the
+    key (imported with --force) is left as it is."""
+    if not text.startswith("---"):
+        return
+    end = text.find("\n---", 3)
+    if end == -1:
+        return
+    head = _EXPORT_BASE_LINE_RE.sub(f"{service.EXPORT_BASE_KEY}: {digest}", text[:end], count=1)
+    if head != text[:end]:
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(head + text[end:])
+
+
+def _files_to_import(source: Path) -> list[tuple[str, str, Path]]:
+    """``(ticket_id, text, path)`` for each ticket file in a folder: one named by a
     ticket ID, or by its own frontmatter ``id`` (a tracker's ids may have any
     shape). Anything else a worker left there, a copy of a ticket file included,
     is named on stderr and skipped, so no ticket has two files."""
@@ -958,7 +977,7 @@ def _files_to_import(source: Path) -> list[tuple[str, str]]:
                 fm = {}
             named_by_id = str(fm.get("id", "")).upper() == path.stem.upper()
         if named_by_id:
-            files.append((path.stem, text))
+            files.append((path.stem, text, path))
         else:
             print(f"Skipped {path.name}: not named by a ticket ID", file=sys.stderr)
     return files
@@ -983,7 +1002,7 @@ def cmd_import(args) -> None:
         raise SystemExit(1)
 
     try:
-        files = ([(ticket_id, _read_verbatim(source))] if ticket_id
+        files = ([(ticket_id, _read_verbatim(source), source)] if ticket_id
                  else _files_to_import(source))
     except (OSError, UnicodeDecodeError) as e:
         print(f"Error: Could not read the import: {e}", file=sys.stderr)
@@ -993,11 +1012,18 @@ def cmd_import(args) -> None:
         raise SystemExit(1)
 
     with _cli_errors():
-        results = service.import_tickets(store, files, force=args.force, today=_today())
+        results = service.import_tickets(
+            store, [(tid, text) for tid, text, _path in files],
+            force=args.force, today=_today(),
+        )
 
-    for result in results:
+    for (_tid, text, path), result in zip(files, results):
         outcome = "body imported" if result["changed"] else "nothing to import"
         print(f"{result['id']}: {outcome}")
+        try:
+            _restamp(path, text, result[service.EXPORT_BASE_KEY])
+        except OSError as e:
+            print(f"Warning: imported, but could not update {path}: {e}", file=sys.stderr)
 
 
 def cmd_serves_add(args) -> None:

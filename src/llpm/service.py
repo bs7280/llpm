@@ -1476,7 +1476,7 @@ def import_tickets(
     write per changed body. The stores have no write precondition, so a change
     landing between that read and write is still last-writer-wins.
 
-    Returns ``[{"id", "changed"}]``.
+    Returns ``[{"id", "changed", "export_base"}]``, in the order of ``files``.
     """
     checked = []
     refused: list[str] = []
@@ -1513,9 +1513,13 @@ def import_tickets(
             f"to overwrite the store's body with an edited file's."
         )
 
+    # `export_base` in the answer is the digest of the body the ticket has now,
+    # so the caller can stamp it into the file: the file then counts as a fresh
+    # export, and a second round of edits imports without exporting again.
     return [
         {"id": fm["id"],
-         "changed": _replace_body(store, ref, fm, current, new, today)}
+         "changed": _replace_body(store, ref, fm, current, new, today),
+         EXPORT_BASE_KEY: _body_digest(new)}
         for ref, fm, current, new in checked
     ]
 

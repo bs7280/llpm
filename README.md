@@ -69,8 +69,9 @@ changes by a command.
 `import` is refused, naming the ticket, if the ticket's body changed in the
 store after the export (or the file lost its `export_base`), and then nothing
 is written, for any file in the folder. `--force` overwrites the store's body
-with an edited file's; a file nobody edited is never written back. After an
-import, export again before another round of edits. `export` overwrites the
+with an edited file's; a file nobody edited is never written back. An import
+updates the file's `export_base`, so more edits to the same file import too
+without a new export. `export` overwrites the
 files it writes, so import a worker's edits before exporting over them.
 
 **In a script that starts workers**, the script makes every llpm call and the
