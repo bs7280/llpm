@@ -14,6 +14,7 @@ updated: "__DATE__"
 completed: null
 tags: []
 model_tier: standard  # heavy | standard | light
+model: null  # an exact model by name, any text; where set, it is the one to run
 ---
 
 ## Objective

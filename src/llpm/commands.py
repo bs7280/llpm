@@ -447,6 +447,13 @@ def _label(ticket: dict) -> str:
     return ticket.get("gist") or ticket["title"]
 
 
+def _model_chip(ticket: dict) -> str:
+    """What a one-line listing says a ticket runs on: `` [opus-5.2, heavy]``,
+    the model first because it is the one to run where both are set."""
+    named = [str(ticket[key]) for key in ("model", "model_tier") if ticket.get(key)]
+    return f" [{', '.join(named)}]" if named else ""
+
+
 def cmd_init(args) -> None:
     cfg = _resolve_store_config(args)
 
@@ -498,10 +505,10 @@ def cmd_list(args) -> None:
     older_than = getattr(args, "older_than", None)
     with _cli_errors():  # a typo costs no board load
         service.check_queue_filters(awaiting, older_than)
-    board = service.load_board(
-        store, include_archive=getattr(args, "include_archived", False)
-    )
     with _cli_errors():
+        board = service.load_board(
+            store, include_archive=getattr(args, "include_archived", False)
+        )
         filtered = service.filter_tickets(
             board,
             status=getattr(args, "status", None),
@@ -530,8 +537,7 @@ def cmd_list(args) -> None:
     print(f"{'ID':<16} {'Type':<11} {'Status':<15} {'Priority':<11} Title")
     print("-" * 75)
     for t in filtered:
-        tier = t["model_tier"]
-        tier_chip = f" [{tier}]" if tier else ""
+        tier_chip = _model_chip(t)
         print(f"{t['id']:<16} {t['type']:<11} {t['effective_status']:<15} "
               f"{t['priority']:<11} {_label(t)}{tier_chip}")
 
@@ -560,7 +566,7 @@ def _list_ready(store: TicketStore, args, use_json: bool) -> None:
     print(f"{'ID':<16} {'Type':<11} {'Priority':<11} {'Effort':<11} Title")
     print("-" * 75)
     for t in ready:
-        tier_chip = f" [{t['model_tier']}]" if t["model_tier"] else ""
+        tier_chip = _model_chip(t)
         notes = list(t["problems"])
         if not t["after_satisfied"]:
             notes.append("after: " + ", ".join(t["after"]))
@@ -585,10 +591,13 @@ def cmd_board(args) -> None:
 
     if use_json:
         idx = _children_index(tickets)
+        with _cli_errors():
+            declared = service.declared_fields(store)
         result = []
         for col_name in ("blocked", "open", "in-progress", "review"):
             for path, fm in columns[col_name]:
-                result.append(_ticket_to_dict(store, path, fm, children_by_parent=idx))
+                result.append(_ticket_to_dict(store, path, fm, children_by_parent=idx,
+                                              declared=declared))
         _json_out(result)
         return
 
@@ -601,8 +610,7 @@ def cmd_board(args) -> None:
             for path, fm in items:
                 pri = fm.get("priority", "medium")
                 indicator = "!!!" if pri == "high" else " ! " if pri == "medium" else "   "
-                tier = fm.get("model_tier")
-                tier_chip = f" [{tier}]" if tier else ""
+                tier_chip = _model_chip(fm)
                 serves = fm.get("serves") or []
                 serves_chip = f"  (serves: {', '.join(serves)})" if serves else ""
                 # FEAT-012: awaiting chip, review column only -- makes review
@@ -630,10 +638,13 @@ def cmd_backlog(args) -> None:
 
     if use_json:
         idx = _children_index(tickets)
+        with _cli_errors():
+            declared = service.declared_fields(store)
         result = []
         for section in ("planned", "draft"):
             for path, fm in sections[section]:
-                result.append(_ticket_to_dict(store, path, fm, children_by_parent=idx))
+                result.append(_ticket_to_dict(store, path, fm, children_by_parent=idx,
+                                              declared=declared))
         _json_out(result)
         return
 
@@ -646,8 +657,7 @@ def cmd_backlog(args) -> None:
             print(f"  {'ID':<16} {'Type':<11} {'Priority':<11} Title")
             print(f"  {'-' * 60}")
             for path, fm in items:
-                tier = fm.get("model_tier")
-                tier_chip = f" [{tier}]" if tier else ""
+                tier_chip = _model_chip(fm)
                 print(f"  {fm['id']:<16} {fm['type']:<11} {fm['priority']:<11} {_label(fm)}{tier_chip}")
         print()
 
@@ -664,6 +674,8 @@ def cmd_show(args) -> None:
     # statuses, whether `effort:` is present at all), so it renders from the
     # frontmatter the service hands back.
     path, fm, body = _require_ticket(store, args.ticket_id)
+    with _cli_errors():
+        own_fields = service.own_field_values(fm, service.declared_fields(store))
     eff_status = parser.effective_status(store, fm)
 
     print(f"ID:        {fm['id']}")
@@ -680,6 +692,8 @@ def cmd_show(args) -> None:
         print(f"Effort:    {fm['effort'] or '-'}")
     if fm.get("model_tier"):
         print(f"Tier:      {fm['model_tier']}")
+    if fm.get("model"):
+        print(f"Model:     {fm['model']}")
     if fm.get("requires_human"):
         print(f"Requires:  HUMAN ACTION")
 
@@ -747,6 +761,11 @@ def cmd_show(args) -> None:
 
     tags = fm.get("tags") or []
     print(f"Tags:      {', '.join(tags) if tags else '-'}")
+    # The board's own fields, under the names it declared (TASK-026).
+    for name, value in own_fields.items():
+        if value not in (None, "", []):
+            shown = ", ".join(map(str, value)) if isinstance(value, list) else value
+            print(f"{name + ':':<10} {shown}")
     location = path.resolve() if isinstance(path, Path) else path
     print(f"File:      {location}")
     # Agent sessions that touched this ticket, from the agent log index. Nothing
@@ -1834,7 +1853,8 @@ def cmd_lint(args) -> None:
         scope = "ticket(s)" if ids else f"'{status}' ticket(s)" if status else "ticket(s)"
         print(f"-- {len(report)} {scope} with dispatch problems --")
         for r in report:
-            print(f"  {r['id']:<12} {r['title']}  [{r['status']}]  {', '.join(r['problems'])}")
+            keys = f" ({', '.join(r['undeclared'])})" if r.get("undeclared") else ""
+            print(f"  {r['id']:<12} {r['title']}  [{r['status']}]  {', '.join(r['problems'])}{keys}")
         print()
         for code in parser.DISPATCH_PROBLEMS:
             if any(code in r["problems"] for r in report):
@@ -1882,8 +1902,7 @@ def cmd_next(args) -> None:
     print(f"{'ID':<16} {'Type':<11} {'Priority':<11} {'Effort':<11} Title")
     print("-" * 75)
     for t in picked:
-        tier = t["model_tier"]
-        tier_chip = f" [{tier}]" if tier else ""
+        tier_chip = _model_chip(t)
         print(f"{t['id']:<16} {t['type']:<11} {t['priority']:<11} "
               f"{t['effort'] or '-':<11} {_label(t)}{tier_chip}")
 

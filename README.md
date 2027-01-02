@@ -33,6 +33,24 @@ llpm set TASK-021 gist="Stop the board showing stale statuses until a restart"
 line back (MCP's `create_ticket` returns it as `hint`), so agents are nudged
 by the tool itself, not by instructions copied into each project's CLAUDE.md.
 
+## Which model a ticket runs on (`model_tier`, `model`)
+
+A planner can write down what a ticket should run on. `model_tier` is `heavy`,
+`standard` or `light` (the bundled templates start at `standard`). `model` names
+one exactly:
+
+```bash
+llpm set TASK-012 model=opus-5.2
+llpm set TASK-012 model=null         # clear it
+```
+
+Any text is accepted: providers and version names change, and whatever starts
+the worker resolves the name. llpm keeps it, shows it in `show`, `list`,
+`board`, `backlog` and `next`, and carries it in `--json`; it starts nothing.
+`model` alone is enough, so `lint` reports `no-tier` only when both are unset.
+Where both are set, the model is the one to run. `--tier` filters on
+`model_tier` alone.
+
 ## Replacing a ticket's body
 
 `create` writes a ticket's first body; this replaces it, on either store:
@@ -154,11 +172,11 @@ ca   = "/path/to/rootCA.pem"           # optional — see TLS trust below
 
 `llpm list --ready` is the facts: every ticket whose stored status is `open`,
 that nothing blocks (`blockers`, `waits_on`), and that is not a person's card.
-Missing criteria, effort or tier take nothing off the list. With `--json` each
+Missing criteria, effort or model take nothing off the list. With `--json` each
 ticket also carries
 
 - `problems`: what `llpm lint` says about it (`open-children`, `no-ac`,
-  `no-effort`, `no-tier`, `requires-human`), `[]` when nothing. `open-children`
+  `no-effort`, `no-tier`, `requires-human`, `undeclared-field`), `[]` when nothing. `open-children`
   means unfinished tickets sit below it (an epic, a feature split into tasks),
   so the work is those;
 - `after_satisfied`: whether everything it should come `after` is finished.
@@ -237,6 +255,8 @@ dispatch:
   criteria_heading:
     task: Done when        # the section that says what proves a task's work
   hold_back: [open-children, no-ac, requires-human, no-tier]   # what keeps a ticket out of `llpm next`
+fields:                    # the board's own fields, see below
+  checks: list
 ---
 ```
 
@@ -261,6 +281,47 @@ llpm config push      # copy the local file's board settings into the note, once
 - A note or file that cannot be parsed is an error, not a silent default.
 - `[store]` and `[tracker]` always stay in the local file: one says where the
   board is, the other names a key held on that machine.
+
+### Fields of the board's own (`[fields]`)
+
+A board can keep facts on its tickets that llpm itself does not understand, for
+whatever starts the work to read. Each is declared with a name and what it may
+hold:
+
+```toml
+[fields]
+checks = "list"                  # a list of strings
+load   = ["light", "heavy"]      # one of these words
+why    = "text"
+```
+
+```yaml
+fields:                          # the same, in a vault board's settings note
+  checks: list
+  load: [light, heavy]
+  why: text
+```
+
+```bash
+llpm set TASK-012 checks=turned,sim load=heavy
+llpm list --ready --json         # each ticket carries "checks": ["turned", "sim"], "load": "heavy"
+```
+
+- llpm stores the value, checks it against the declaration, shows it in `show`
+  and carries it as a key of its own in every ticket's JSON (`null`, or `[]` for
+  a list, when unset) and in `export`. It gives it no other meaning.
+- `null` clears a field. A declared word wins over that: where `none` is one of
+  the words, `load=none` stores it.
+- A name llpm uses itself cannot be declared. In a note, quote words YAML reads
+  as something else (`"yes"`, `"no"`, `"1"`).
+- `llpm set` refuses a name that is neither llpm's nor declared, and so do the
+  API's `PATCH` and MCP's `set_fields`.
+- A key already on a ticket that nobody declared is left alone. `llpm lint`
+  reports it as `undeclared-field` (`--status all` covers the whole board).
+  `llpm next` still offers the ticket unless the board adds that code to
+  `hold_back`.
+- A declaration that cannot be used is an error wherever tickets are listed or
+  shown, like any other broken setting.
 
 ## Outside trackers (`[tracker]`)
 
@@ -305,7 +366,7 @@ On a mirrored ticket each field has one owner, so there is nothing to merge:
 | Owner | Fields | How a change travels |
 |---|---|---|
 | The tracker | which tasks exist, id, title, status, blockers, parent | `llpm pull` copies it into the mirror. A change made through llpm goes to the tracker first and reaches the ticket only if the tracker accepted it. |
-| llpm | body, work log, notes below the ticket, `model_tier`, `effort`, tags | Stays in llpm. A pull never touches it. |
+| llpm | body, work log, notes below the ticket, `model_tier`, `model`, `effort`, tags | Stays in llpm. A pull never touches it. |
 
 ```toml
 [tracker]

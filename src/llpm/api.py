@@ -140,6 +140,14 @@ def make_router(store_for: StoreFor, boards: Boards | None = None) -> APIRouter:
     """
     router = APIRouter()
 
+    def writable(repo: str) -> TicketStore:
+        """The board, for a write that answers with the ticket. That answer
+        carries the board's own fields (TASK-026), so a ``[fields]`` section
+        that can't be used has to be a 422 before the write, not after it."""
+        store = store_for(repo)
+        service.declared_fields(store)
+        return store
+
     # Responses are deliberately un-modelled: they are exactly what
     # `llpm list --json` / `llpm show --json` print, and a response_model would
     # be a second place for that shape to live.
@@ -209,7 +217,7 @@ def make_router(store_for: StoreFor, boards: Boards | None = None) -> APIRouter:
         """
         with _mapped():
             result = service.create_ticket(
-                store_for(repo),
+                writable(repo),
                 new.type,
                 new.title,
                 gist=new.gist,
@@ -234,7 +242,7 @@ def make_router(store_for: StoreFor, boards: Boards | None = None) -> APIRouter:
         own, not a wrapper schema that would have to track them."""
         with _mapped():
             result = service.set_fields(
-                store_for(repo), ticket_id, fields, include_ticket=True
+                writable(repo), ticket_id, fields, include_ticket=True
             )
         return result["ticket"]
 
@@ -243,7 +251,7 @@ def make_router(store_for: StoreFor, boards: Boards | None = None) -> APIRouter:
         """Change a status; answer with the ticket as ``GET`` would render it."""
         with _mapped():
             result = service.set_status(
-                store_for(repo),
+                writable(repo),
                 ticket_id,
                 change.status,
                 awaiting=change.awaiting,
@@ -257,7 +265,7 @@ def make_router(store_for: StoreFor, boards: Boards | None = None) -> APIRouter:
         """Replace the body; answer with the ticket as ``GET`` would render it."""
         with _mapped():
             result = service.set_body(
-                store_for(repo), ticket_id, new.body, include_ticket=True
+                writable(repo), ticket_id, new.body, include_ticket=True
             )
         return result["ticket"]
 
@@ -274,7 +282,7 @@ def make_router(store_for: StoreFor, boards: Boards | None = None) -> APIRouter:
 
     def _edge(fn, repo: str, ticket_id: str, target: str):
         with _mapped():
-            return fn(store_for(repo), ticket_id, target, include_ticket=True)["ticket"]
+            return fn(writable(repo), ticket_id, target, include_ticket=True)["ticket"]
 
     @router.post("/{repo}/tickets/{ticket_id}/blockers")
     def post_blocker(repo: str, ticket_id: str, target: TicketRef):

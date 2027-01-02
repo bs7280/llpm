@@ -359,7 +359,7 @@ TOOLS: tuple[Tool, ...] = (
         "next_tickets",
         "One ordering over the ready tickets, as a convenience: what "
         "list_tickets(ready=true) lists, less the tickets with a problem this "
-        "board holds back (by default: no acceptance criteria, no model_tier, "
+        "board holds back (by default: no acceptance criteria, neither model nor model_tier, "
         "or requires_human). Ordered priority high->low, then an 'after' "
         "tie-break (targets all complete/closed first), then ID -- all of it "
         "set on the tickets by planners. To decide for yourself, use "
@@ -466,10 +466,11 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "set_fields",
         "Set simple frontmatter fields (title, gist, priority, effort, model_tier, "
-        "parent, tags, requires_human, milestone, hours, …). All or nothing: "
+        "model (an exact model by name, any text), parent, tags, requires_human, milestone, hours, …). All or nothing: "
         "one bad value changes nothing. Cannot write status, the four edge "
         "lists or awaiting -- each has its own tool -- nor provenance, which "
-        "the system writes.",
+        "the system writes. Also takes the fields this board declares for itself "
+        "in the [fields] section of its settings; any other name is refused.",
         _schema(
             ["id", "fields"],
             id=_ID_ARG,
