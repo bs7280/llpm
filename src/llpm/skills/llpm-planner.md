@@ -175,7 +175,7 @@ Once a feature has a complete spec and tasks with clear acceptance criteria:
 # Check dispatch readiness FIRST -- `llpm lint` is the machine half of the
 # checklist below: acceptance criteria present and not still the template
 # placeholder (## Verification for a feature, or the headings this board's
-# [dispatch] settings name), `effort` set, `model_tier` set, and it flags
+# [dispatch] settings name), `effort` set, `model` or `model_tier` set, and it flags
 # `requires_human: true` as "not for a worker".
 llpm lint TASK-001 TASK-002        # prints "No problems." when they're ready
 
@@ -186,6 +186,10 @@ llpm status FEAT-001 planned
 llpm status TASK-001 open
 llpm status TASK-002 open
 ```
+
+To ask for an exact model rather than a tier, `llpm set <ID> model=opus-5.2`. Any name is
+accepted; whatever starts the worker resolves it. `model` alone is enough, and where both
+are set the model is the one to run.
 
 A board can keep facts of its own on a ticket (which slow checks to run, how heavy a run
 is): `llpm config` lists them under `[fields]`, and `llpm set <ID> <field>=<value>` fills

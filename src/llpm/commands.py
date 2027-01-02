@@ -412,6 +412,13 @@ def _label(ticket: dict) -> str:
     return ticket.get("gist") or ticket["title"]
 
 
+def _model_chip(ticket: dict) -> str:
+    """What a one-line listing says a ticket runs on: `` [opus-5.2, heavy]``,
+    the model first because it is the one to run where both are set."""
+    named = [str(ticket[key]) for key in ("model", "model_tier") if ticket.get(key)]
+    return f" [{', '.join(named)}]" if named else ""
+
+
 def cmd_init(args) -> None:
     cfg = _resolve_store_config(args)
 
@@ -487,8 +494,7 @@ def cmd_list(args) -> None:
     print(f"{'ID':<16} {'Type':<11} {'Status':<15} {'Priority':<11} Title")
     print("-" * 75)
     for t in filtered:
-        tier = t["model_tier"]
-        tier_chip = f" [{tier}]" if tier else ""
+        tier_chip = _model_chip(t)
         print(f"{t['id']:<16} {t['type']:<11} {t['effective_status']:<15} "
               f"{t['priority']:<11} {_label(t)}{tier_chip}")
 
@@ -514,7 +520,7 @@ def _list_ready(store: TicketStore, args, use_json: bool) -> None:
     print(f"{'ID':<16} {'Type':<11} {'Priority':<11} {'Effort':<11} Title")
     print("-" * 75)
     for t in ready:
-        tier_chip = f" [{t['model_tier']}]" if t["model_tier"] else ""
+        tier_chip = _model_chip(t)
         notes = list(t["problems"])
         if not t["after_satisfied"]:
             notes.append("after: " + ", ".join(t["after"]))
@@ -558,8 +564,7 @@ def cmd_board(args) -> None:
             for path, fm in items:
                 pri = fm.get("priority", "medium")
                 indicator = "!!!" if pri == "high" else " ! " if pri == "medium" else "   "
-                tier = fm.get("model_tier")
-                tier_chip = f" [{tier}]" if tier else ""
+                tier_chip = _model_chip(fm)
                 serves = fm.get("serves") or []
                 serves_chip = f"  (serves: {', '.join(serves)})" if serves else ""
                 # FEAT-012: awaiting chip, review column only -- makes review
@@ -606,8 +611,7 @@ def cmd_backlog(args) -> None:
             print(f"  {'ID':<16} {'Type':<11} {'Priority':<11} Title")
             print(f"  {'-' * 60}")
             for path, fm in items:
-                tier = fm.get("model_tier")
-                tier_chip = f" [{tier}]" if tier else ""
+                tier_chip = _model_chip(fm)
                 print(f"  {fm['id']:<16} {fm['type']:<11} {fm['priority']:<11} {_label(fm)}{tier_chip}")
         print()
 
@@ -642,6 +646,8 @@ def cmd_show(args) -> None:
         print(f"Effort:    {fm['effort'] or '-'}")
     if fm.get("model_tier"):
         print(f"Tier:      {fm['model_tier']}")
+    if fm.get("model"):
+        print(f"Model:     {fm['model']}")
     if fm.get("requires_human"):
         print(f"Requires:  HUMAN ACTION")
 
@@ -1822,8 +1828,7 @@ def cmd_next(args) -> None:
     print(f"{'ID':<16} {'Type':<11} {'Priority':<11} {'Effort':<11} Title")
     print("-" * 75)
     for t in picked:
-        tier = t["model_tier"]
-        tier_chip = f" [{tier}]" if tier else ""
+        tier_chip = _model_chip(t)
         print(f"{t['id']:<16} {t['type']:<11} {t['priority']:<11} "
               f"{t['effort'] or '-':<11} {_label(t)}{tier_chip}")
 

@@ -126,7 +126,8 @@ being built. Then create an initial set of tickets that capture the current stat
 3. Use `--parent` to build the hierarchy; `llpm blocker add` for dependencies
 4. Mark tasks that need human action with `--requires-human`
 5. Set `model_tier` per ticket (`llpm set <ID> model_tier=light|standard|heavy`) — heavy
-   plans/reviews, cheaper tiers execute well-scoped tickets
+   plans/reviews, cheaper tiers execute well-scoped tickets. `model=<name>` asks for an
+   exact model instead
 6. Don't over-plan — create tickets for known work, add more as you go
 
 ## Step 4: Set up the workflow
@@ -245,7 +246,7 @@ llpm board                             # kanban view
 llpm backlog                           # draft/planned tickets
 llpm show <ID>                         # full ticket details
 llpm status <ID> <status>              # change status
-llpm set <ID> field=value              # set fields (incl. model_tier)
+llpm set <ID> field=value              # set fields (incl. model_tier, model)
 llpm blocker add <ID> --blocked-by <ID> # add dependency
 llpm archive <ID>                      # archive closed ticket
 llpm delete <ID>                       # delete (with cleanup)

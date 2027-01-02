@@ -33,6 +33,24 @@ llpm set TASK-021 gist="Stop the board showing stale statuses until a restart"
 line back (MCP's `create_ticket` returns it as `hint`), so agents are nudged
 by the tool itself, not by instructions copied into each project's CLAUDE.md.
 
+## Which model a ticket runs on (`model_tier`, `model`)
+
+A planner can write down what a ticket should run on. `model_tier` is `heavy`,
+`standard` or `light` (the bundled templates start at `standard`). `model` names
+one exactly:
+
+```bash
+llpm set TASK-012 model=opus-5.2
+llpm set TASK-012 model=null         # clear it
+```
+
+Any text is accepted: providers and version names change, and whatever starts
+the worker resolves the name. llpm keeps it, shows it in `show`, `list`,
+`board`, `backlog` and `next`, and carries it in `--json`; it starts nothing.
+`model` alone is enough, so `lint` reports `no-tier` only when both are unset.
+Where both are set, the model is the one to run. `--tier` filters on
+`model_tier` alone.
+
 ## Replacing a ticket's body
 
 `create` writes a ticket's first body; this replaces it, on either store:
@@ -129,7 +147,7 @@ ca   = "/path/to/rootCA.pem"           # optional — see TLS trust below
 
 `llpm list --ready` is the facts: every ticket whose stored status is `open`,
 that nothing blocks (`blockers`, `waits_on`), and that is not a person's card.
-Missing criteria, effort or tier take nothing off the list. With `--json` each
+Missing criteria, effort or model take nothing off the list. With `--json` each
 ticket also carries
 
 - `problems`: what `llpm lint` says about it (`open-children`, `no-ac`,
@@ -299,7 +317,7 @@ On a mirrored ticket each field has one owner, so there is nothing to merge:
 | Owner | Fields | How a change travels |
 |---|---|---|
 | The tracker | which tasks exist, id, title, status, blockers, parent | `llpm pull` copies it into the mirror. A change made through llpm goes to the tracker first and reaches the ticket only if the tracker accepted it. |
-| llpm | body, work log, notes below the ticket, `model_tier`, `effort`, tags | Stays in llpm. A pull never touches it. |
+| llpm | body, work log, notes below the ticket, `model_tier`, `model`, `effort`, tags | Stays in llpm. A pull never touches it. |
 
 ```toml
 [tracker]

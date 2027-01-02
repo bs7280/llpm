@@ -52,7 +52,7 @@ What it already did for you, so you don't have to:
   `llpm backlog` shows the draft+planned pipeline -- that is the planner's queue, not yours.
 - **Undispatchable work is gone.** Of the problems `llpm lint` (TASK-014) reports, the
   board's `[dispatch] hold_back` setting says which keep a ticket out. By default: criteria
-  missing or still the template placeholder (`no-ac`), no `model_tier` (`no-tier`),
+  missing or still the template placeholder (`no-ac`), neither `model` nor `model_tier` (`no-tier`),
   `requires_human: true` (`requires-human` -- a human owns it). A missing `effort` is
   reported and does not hold a ticket back. A `no-ac` ticket you'd otherwise have to spec
   yourself belongs back with the planner: leave it, don't write its criteria and then grade

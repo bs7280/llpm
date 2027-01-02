@@ -426,6 +426,7 @@ def ticket_dict(
         "priority": fm["priority"],
         "effort": fm.get("effort"),
         "model_tier": fm.get("model_tier"),
+        "model": fm.get("model"),
         "parent": fm.get("parent"),
         "children": child_ids,
         "blockers": [
@@ -479,7 +480,7 @@ def ticket_dict(
 # Pinned against ``ticket_dict`` by a test, so the two can't drift apart.
 TICKET_FIELDS = frozenset({
     "id", "type", "title", "gist", "status", "effective_status", "is_blocked",
-    "awaiting", "priority", "effort", "model_tier", "parent", "children",
+    "awaiting", "priority", "effort", "model_tier", "model", "parent", "children",
     "blockers", "serves", "waits_on", "after", "tags", "requires_human",
     "milestone", "batch", "resource", "hours", "origin", "created_by",
     "commits", "managed_by", "tracker", "aliases", "created", "updated", "completed",
@@ -1586,7 +1587,7 @@ FIELD_REDIRECTS = {
 
 # What `set` takes besides the board's own fields.
 SETTABLE_FIELDS = frozenset({
-    "title", "gist", "priority", "effort", "model_tier", "parent", "tags",
+    "title", "gist", "priority", "effort", "model_tier", "model", "parent", "tags",
     "requires_human", "milestone", "batch", "resource", "hours", "branch",
     "origin_request",
 })
@@ -1601,7 +1602,7 @@ RESERVED_FIELDS = LLPM_FIELDS | TICKET_FIELDS | READY_FIELDS | {"body", "body_ht
 # numbers (so `hours=9` stays numeric across edits) except in known text
 # fields -- and a leading zero ("007") is text, not a number.
 _TEXT_FIELDS = {"title", "gist", "parent", "branch", "origin_request", "milestone",
-                "batch", "resource"}
+                "batch", "resource", "model"}
 _INT_RE = re.compile(r"^-?(?:0|[1-9]\d*)$")
 _FLOAT_RE = re.compile(r"^-?(?:0|[1-9]\d*)\.\d+$")
 
@@ -1654,6 +1655,15 @@ def _coerce_field(store: TicketStore, field: str, value):
                 f"Invalid model_tier '{value}'. Must be one of: "
                 f"{', '.join(sorted(parser.VALID_MODEL_TIERS))}"
             )
+
+    if field == "model":
+        # Any name: providers and versions change, and whatever starts the
+        # worker resolves it. llpm only keeps it (TASK-032).
+        if _is_null(value):
+            return None
+        if not isinstance(value, str):
+            raise Invalid(f"Invalid model {value!r}. It is the name of a model, as text.")
+        return value.strip() or None
 
     if field == "tags":
         return _as_list(None if _is_null(value) else value)

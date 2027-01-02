@@ -1369,6 +1369,8 @@ class TestModelTierDisplay:
         for tmpl_name in ("task.md", "feature.md", "epic.md", "research.md"):
             content = (templates_dir / tmpl_name).read_text(encoding="utf-8")
             assert "model_tier:" in content, f"{tmpl_name} missing model_tier field"
+            fm, _ = parser.parse_text(content)
+            assert "model" in fm and fm["model"] is None, tmpl_name  # TASK-032
 
     def test_templates_include_worklog(self):
         """All four bundled templates carry a ## Worklog section with a format hint (TASK-010)."""

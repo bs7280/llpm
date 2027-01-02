@@ -580,7 +580,7 @@ DISPATCH_PROBLEMS = {
     "no-ac": "no section saying what proves the work (by default: acceptance criteria for a task, verification for a feature) -- still the template placeholder, or missing",
     "no-effort": "effort is unset -- nothing says how big the run is",
     "requires-human": "requires_human: true -- not dispatchable by design; surface it, don't claim it",
-    "no-tier": "model_tier is unset -- the dispatcher can't choose a harness",
+    "no-tier": "model and model_tier are both unset -- nothing says what to run it on",
     # Added by the service too, which knows what the board declares (TASK-026).
     "undeclared-field": "carries a key that is neither llpm's nor declared in the [fields] section of the board's settings, so nothing shows it -- declare it, or take it off the ticket",
 }
@@ -681,7 +681,8 @@ def dispatch_problems(
     if frontmatter.get("requires_human"):
         problems.append("requires-human")
 
-    if frontmatter.get("model_tier") in (None, ""):
+    # Naming the model outright is enough; the tier is then optional (TASK-032).
+    if all(frontmatter.get(key) in (None, "") for key in ("model", "model_tier")):
         problems.append("no-tier")
 
     return problems
