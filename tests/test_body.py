@@ -38,6 +38,7 @@ class Board:
 
     def __init__(self, kind, tmp_path, monkeypatch):
         self.kind = kind
+        self.calls = []  # (method, stem) of each single-note request to the vault
         monkeypatch.chdir(tmp_path)
         monkeypatch.delenv("LLPM_DOCS_ROOT", raising=False)
         config = tmp_path / ".llpm" / "config.toml"
@@ -71,6 +72,7 @@ class Board:
             ]
             return io.BytesIO(json.dumps({"items": items, "total": len(items)}).encode())
         stem = path.removeprefix("/api/v1/notes/").removesuffix("/raw")
+        self.calls.append((method, stem))
         if method == "PUT":
             self.notes[stem] = json.loads(req.data)["content"]
             return io.BytesIO(b"{}")

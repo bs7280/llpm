@@ -905,6 +905,101 @@ def cmd_body(args) -> None:
         print(f"{result['id']}: body unchanged")
 
 
+# The name `export` gives a file in a folder: a ticket ID and nothing else.
+_EXPORT_NAME_RE = re.compile(r"^[A-Za-z]+-\d+$")
+
+
+def _read_verbatim(path: Path) -> str:
+    """A file's text with its line endings left alone, so an unedited export
+    compares equal to the body it came from."""
+    with open(path, encoding="utf-8", newline="") as f:
+        return f.read()
+
+
+def cmd_export(args) -> None:
+    """Write tickets out as files (TASK-029). One ticket goes to the file named
+    by ``--to``; several, ``--children``, or an existing folder get one
+    ``<ID>.md`` each. The content is ``service.export_tickets``."""
+    store, docs_root = _resolve_store_and_root(args)
+    target = Path(args.to)
+    folder = (args.children or len(args.ticket_ids) > 1 or target.is_dir()
+              or args.to.endswith(("/", os.sep)))
+    if folder and target.exists() and not target.is_dir():
+        print(f"Error: '{args.to}' is a file; several tickets need a folder.", file=sys.stderr)
+        raise SystemExit(1)
+
+    with _cli_errors():
+        exported = service.export_tickets(store, args.ticket_ids, children=args.children)
+
+    try:
+        (target if folder else target.parent).mkdir(parents=True, exist_ok=True)
+        for item in exported:
+            path = target / f"{item['id']}.md" if folder else target
+            path.write_text(item["text"], encoding="utf-8", newline="")
+            print(f"{item['id']} -> {path}")
+    except OSError as e:
+        print(f"Error: Could not write the export: {e}", file=sys.stderr)
+        raise SystemExit(1) from e
+
+
+def _files_to_import(source: Path) -> list[tuple[str, str]]:
+    """``(ticket_id, text)`` for each ticket file in a folder: one named by a
+    ticket ID, or by its own frontmatter ``id`` (a tracker's ids may have any
+    shape). Anything else a worker left there, a copy of a ticket file included,
+    is named on stderr and skipped, so no ticket has two files."""
+    files = []
+    for path in sorted(source.glob("*.md")):
+        text = _read_verbatim(path)
+        named_by_id = _EXPORT_NAME_RE.match(path.stem)
+        if not named_by_id:
+            try:
+                fm, _body = parser.parse_text(text, source=path)
+            except (ValueError, yaml.YAMLError):
+                fm = {}
+            named_by_id = str(fm.get("id", "")).upper() == path.stem.upper()
+        if named_by_id:
+            files.append((path.stem, text))
+        else:
+            print(f"Skipped {path.name}: not named by a ticket ID", file=sys.stderr)
+    return files
+
+
+def cmd_import(args) -> None:
+    """Read exported files back onto their tickets (TASK-029). The rules live in
+    ``service.import_tickets``."""
+    store, docs_root = _resolve_store_and_root(args)
+    source = Path(args.source)
+    ticket_id = args.ticket_id
+
+    error = None
+    if not source.exists():
+        error = f"No such file or folder: '{args.source}'."
+    elif ticket_id and source.is_dir():
+        error = f"'{args.source}' is a folder. Leave out the ID to import all of it."
+    elif not ticket_id and not source.is_dir():
+        error = f"Name the ticket: llpm import <ID> --from {args.source}"
+    if error:
+        print(f"Error: {error}", file=sys.stderr)
+        raise SystemExit(1)
+
+    try:
+        files = ([(ticket_id, _read_verbatim(source))] if ticket_id
+                 else _files_to_import(source))
+    except (OSError, UnicodeDecodeError) as e:
+        print(f"Error: Could not read the import: {e}", file=sys.stderr)
+        raise SystemExit(1) from e
+    if not files:
+        print(f"Error: No exported tickets in '{args.source}'.", file=sys.stderr)
+        raise SystemExit(1)
+
+    with _cli_errors():
+        results = service.import_tickets(store, files, force=args.force, today=_today())
+
+    for result in results:
+        outcome = "body imported" if result["changed"] else "nothing to import"
+        print(f"{result['id']}: {outcome}")
+
+
 def cmd_serves_add(args) -> None:
     store, docs_root = _resolve_store_and_root(args)
     goal_stem = args.goal_stem.strip()
